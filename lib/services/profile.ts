@@ -1,3 +1,4 @@
+import { ACCENT_IDS } from '../theme';
 import { z } from 'zod';
 import { q } from '../db';
 import { HttpError, hashPassword, passwordProblem, verifyPassword } from '../auth';
@@ -51,7 +52,7 @@ export const ProfilePatch = z.object({
   notifications_enabled: z.boolean().optional(),
   email_summaries: z.boolean().optional(),
   theme: z.enum(['light', 'dark', 'system']).optional(),
-  accent: z.string().max(20).optional(),
+  accent: z.enum(ACCENT_IDS).optional(),
   avatar_frame: z.string().max(20).optional().nullable(),
   weekly_goal_id: z.string().uuid().optional().nullable(),
   fixed_rent: z.coerce.number().min(0).optional(),
@@ -62,13 +63,13 @@ export const ProfilePatch = z.object({
 
 export async function updateProfile(userId: string, raw: unknown) {
   const p = ProfilePatch.parse(raw);
-  if (p.accent && p.accent !== 'teal') {
-    const owned = await q(`select 1 from redemptions r join rewards w on w.id=r.reward_id where r.user_id=$1 and w.type='theme' and w.value=$2`, [userId, p.accent]);
-    if (!owned.length) throw new HttpError(400, 'Unlock this theme in the Rewards store first');
-  }
   if (p.avatar_frame) {
     const owned = await q(`select 1 from redemptions r join rewards w on w.id=r.reward_id where r.user_id=$1 and w.type='frame' and w.value=$2`, [userId, p.avatar_frame]);
     if (!owned.length) throw new HttpError(400, 'Unlock this frame in the Rewards store first');
+  }
+  if (p.weekly_goal_id) {
+    const own = await q(`select 1 from goals where id=$1 and user_id=$2 and status='active'`, [p.weekly_goal_id, userId]);
+    if (!own.length) throw new HttpError(400, 'Pick one of your active goals');
   }
   const sets: string[] = [];
   const vals: unknown[] = [userId];

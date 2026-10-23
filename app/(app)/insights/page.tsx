@@ -324,24 +324,83 @@ function HeatmapTab() {
 }
 const avg = (a: number[]) => (a.length ? Math.round(a.reduce((s, x) => s + x, 0) / a.length) : 0);
 
+const regretTone = (n: number) => (n <= 20 ? 'var(--good)' : n <= 40 ? 'var(--warn)' : 'var(--bad)');
+const regretWord = (n: number) => (n <= 20 ? 'Healthy' : n <= 40 ? 'Room to trim' : 'A lot was avoidable');
+
 function RegretTab() {
   const { data } = useQuery<any>({ queryKey: ['regret'], queryFn: () => api('/api/analytics/regret') });
   if (!data) return <Skeleton className="h-60" />;
   const cur = data.weeks[data.weeks.length - 1];
   const prev = data.weeks[data.weeks.length - 2];
+  const ddmm = (d: string) => d.slice(8) + '/' + d.slice(5, 7);
   return (
     <div className="grid gap-4 lg:grid-cols-3">
       <Card>
         <CardTitle>This week’s Regret score</CardTitle>
-        <p className="num text-5xl font-bold" style={{ color: cur.score <= 15 ? 'var(--good)' : cur.score <= 30 ? 'var(--warn)' : 'var(--bad)' }}>{cur.score}</p>
-        <p className="mt-1 text-sm text-muted">out of 100 · lower is better</p>
-        {prev && <p className="mt-3 text-sm">{cur.score <= prev.score ? '👏 Down' : '⚠️ Up'} from <b>{prev.score}</b> last week.</p>}
-        <p className="mt-4 text-xs text-muted">The share of the week’s spend you tagged Unnecessary: {inr(cur.unnecessary)} of {inr(cur.total)}.</p>
+        <p className="num text-5xl font-bold" style={{ color: regretTone(cur.score) }}>{cur.score}</p>
+        <p className="mt-1 text-sm text-muted">out of 100 · lower is better · <span style={{ color: regretTone(cur.score) }} className="font-medium">{regretWord(cur.score)}</span></p>
+        {prev && <p className="mt-3 text-sm">{cur.score < prev.score ? '👏 Down' : cur.score === prev.score ? '➖ Same as' : '⚠️ Up'} {cur.score === prev.score ? '' : 'from '}<b>{prev.score}</b> last week.</p>}
+        <p className="mt-4 text-xs text-muted">{cur.total > 0 ? <>You tagged {inr(cur.unnecessary)} of this week’s {inr(cur.total)} as Unnecessary.</> : 'No spending logged this week yet.'}</p>
       </Card>
       <Card className="lg:col-span-2">
-        <CardTitle>Last 10 weeks</CardTitle>
-        <ScoreLine data={data.weeks.map((w: any) => ({ label: w.week.slice(8) + '/' + w.week.slice(5, 7), score: w.score }))} />
-        <p className="mt-2 text-xs text-muted">Dashed line = 20, a healthy target. Beat your own number each week.</p>
+        <CardTitle>Last {data.weeks.length} weeks</CardTitle>
+        <ScoreLine data={data.weeks.map((w: any) => ({ label: ddmm(w.week), score: w.score }))} />
+        <p className="mt-2 text-xs text-muted">Each dot is one week (Monday to Sunday). Stay under the dashed line at 20.</p>
+      </Card>
+
+      <Card className="lg:col-span-3">
+        <CardTitle>Understanding your Regret score</CardTitle>
+        <div className="grid gap-6 text-sm leading-relaxed md:grid-cols-2">
+          <div className="space-y-4">
+            <div>
+              <h3 className="font-semibold">What it is</h3>
+              <p className="mt-1 text-muted">A number from 0 to 100 that shows how much of your week’s spending went on things you marked <b className="text-fg">Unnecessary</b>. Think of it as “out of every ₹100 I spent, how much did I not really need?” Lower is better.</p>
+            </div>
+            <div>
+              <h3 className="font-semibold">How it’s worked out</h3>
+              <div className="mt-2 rounded-xl bg-soft p-3 text-center font-medium">Regret score = Unnecessary spend ÷ Total spend × 100</div>
+              <p className="mt-2 text-muted">
+                {cur.total > 0 ? (
+                  <>This week: {inr(cur.unnecessary)} ÷ {inr(cur.total)} × 100 = <b className="text-fg">{cur.score}</b>.</>
+                ) : (
+                  <>Example: if you spend ₹5,000 in a week and ₹1,000 of it was Unnecessary, your score is 1,000 ÷ 5,000 × 100 = <b className="text-fg">20</b>.</>
+                )}
+              </p>
+            </div>
+            <div>
+              <h3 className="font-semibold">What it looks at</h3>
+              <ul className="mt-1 space-y-1 text-muted">
+                <li>• <b className="text-fg">Only one thing decides “Unnecessary”: you.</b> It’s the tag you pick when you log an expense (Necessary, Neutral or Unnecessary).</li>
+                <li>• <b className="text-fg">Necessary</b> (rent, groceries, medicine) and <b className="text-fg">Neutral</b> (nice-to-haves) don’t raise the score — they only count in the total.</li>
+                <li>• It uses the <b className="text-fg">share</b>, not the amount, so a big week isn’t punished for being big.</li>
+                <li>• Each week runs Monday to Sunday. A week with no spending scores 0.</li>
+              </ul>
+            </div>
+          </div>
+          <div className="space-y-4">
+            <div>
+              <h3 className="font-semibold">How to read the graph</h3>
+              <ul className="mt-1 space-y-1 text-muted">
+                <li>• <b className="text-fg">Left to right</b> is time: each label is the Monday a week started; the last dot is this week, still in progress.</li>
+                <li>• <b className="text-fg">Up and down</b> is the score: higher dots mean more of that week’s money went on things you didn’t need.</li>
+                <li>• The <b className="text-fg">dashed green line at 20</b> is a healthy target — dots below it are good weeks.</li>
+                <li>• A line <b className="text-fg">sloping down</b> means you’re improving. Hover or tap a dot to see its exact score.</li>
+              </ul>
+            </div>
+            <div>
+              <h3 className="font-semibold">What’s a good score?</h3>
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center text-xs">
+                <div className="rounded-xl p-2" style={{ background: 'color-mix(in srgb, var(--good) 14%, transparent)' }}><p className="num text-base font-bold" style={{ color: 'var(--good)' }}>0–20</p>Healthy</div>
+                <div className="rounded-xl p-2" style={{ background: 'color-mix(in srgb, var(--warn) 14%, transparent)' }}><p className="num text-base font-bold" style={{ color: 'var(--warn)' }}>21–40</p>Room to trim</div>
+                <div className="rounded-xl p-2" style={{ background: 'color-mix(in srgb, var(--bad) 14%, transparent)' }}><p className="num text-base font-bold" style={{ color: 'var(--bad)' }}>41–100</p>A lot was avoidable</div>
+              </div>
+            </div>
+            <div>
+              <h3 className="font-semibold">How to bring it down</h3>
+              <p className="mt-1 text-muted">Tag honestly, then try to beat last week’s number. Put wants over ₹1,000 on the cool-off list, and join a challenge like “No Swiggy Week” in Rewards. Cutting Unnecessary spending is also what grows your weekly savings on Home.</p>
+            </div>
+          </div>
+        </div>
       </Card>
     </div>
   );

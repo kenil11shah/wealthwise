@@ -1,8 +1,8 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  serverExternalPackages: ['@electric-sql/pglite', 'postgres', '@react-pdf/renderer', 'web-push', 'bcryptjs'],
+  serverExternalPackages: ['@electric-sql/pglite', 'postgres', 'web-push', 'bcryptjs'],
   devIndicators: false,
-  outputFileTracingIncludes: { '/api/reports/[month]/pdf': ['./lib/fonts/**'] },
+  outputFileTracingIncludes: { '/api/reports/[month]/pdf': ['./public/fonts/**'] },
   async headers() {
     const security = [
       { key: 'X-Content-Type-Options', value: 'nosniff' },

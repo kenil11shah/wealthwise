@@ -19,7 +19,7 @@ interface Driver {
 }
 
 /** Bump when reference data (categories, merchants, badges, challenges, rewards) changes. */
-export const REFERENCE_VERSION = 3;
+export const REFERENCE_VERSION = 4;
 
 const boot = new AsyncLocalStorage<boolean>();
 

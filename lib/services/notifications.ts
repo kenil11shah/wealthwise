@@ -1,4 +1,4 @@
-import { q } from '../db';
+import { getOrCreateSecret, q } from '../db';
 
 export async function notify(
   userId: string,
@@ -26,30 +26,43 @@ export async function markRead(userId: string, id?: string) {
   else await q(`update notifications set read=true where user_id=$1`, [userId]);
 }
 
-export function vapidConfigured() {
-  return !!(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
+/**
+ * Keys that identify this server to browsers' push services. Taken from VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY if set;
+ * otherwise generated once and kept in the database, so push works with no setup.
+ */
+export async function vapidKeys(): Promise<{ publicKey: string; privateKey: string }> {
+  if (process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY) return { publicKey: process.env.VAPID_PUBLIC_KEY, privateKey: process.env.VAPID_PRIVATE_KEY };
+  const webpush = (await import('web-push')).default;
+  const raw = await getOrCreateSecret('vapid_keys', () => JSON.stringify(webpush.generateVAPIDKeys()));
+  return JSON.parse(raw);
 }
 
-export async function sendPush(userId: string, payload: { title: string; body: string; url: string }) {
-  if (!vapidConfigured()) return;
+function vapidSubject() {
+  const s = process.env.VAPID_SUBJECT || process.env.SUPPORT_EMAIL || process.env.GMAIL_USER || 'hello@wealthwise.app';
+  return /^(mailto:|https:)/.test(s) ? s : `mailto:${s}`;
+}
+
+export async function sendPush(userId: string, payload: { title: string; body: string; url: string }, opts: { force?: boolean } = {}) {
   const subs = await q<{ id: string; endpoint: string; keys: any }>(
     `select id, endpoint, keys from push_subscriptions where user_id=$1`,
     [userId],
   );
-  if (!subs.length) return;
+  if (!subs.length) return 0;
   const [p] = await q<{ notifications_enabled: boolean }>(`select notifications_enabled from profiles where id=$1`, [userId]);
-  if (p && !p.notifications_enabled) return;
+  if (p && !p.notifications_enabled && !opts.force) return 0;
   const webpush = (await import('web-push')).default;
-  webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || 'mailto:hello@wealthwise.app',
-    process.env.VAPID_PUBLIC_KEY!,
-    process.env.VAPID_PRIVATE_KEY!,
-  );
+  const keys = await vapidKeys();
+  webpush.setVapidDetails(vapidSubject(), keys.publicKey, keys.privateKey);
+  let sent = 0;
   for (const s of subs) {
     try {
-      await webpush.sendNotification({ endpoint: s.endpoint, keys: s.keys }, JSON.stringify(payload));
+      const k = typeof s.keys === 'string' ? JSON.parse(s.keys) : s.keys;
+      await webpush.sendNotification({ endpoint: s.endpoint, keys: k }, JSON.stringify(payload), { TTL: 60 * 60 * 12 });
+      sent++;
     } catch (e: any) {
-      if (e?.statusCode === 404 || e?.statusCode === 410) await q(`delete from push_subscriptions where id=$1`, [s.id]);
+      if (e?.statusCode === 404 || e?.statusCode === 410 || e?.statusCode === 403) await q(`delete from push_subscriptions where id=$1`, [s.id]);
+      else console.warn('[push]', e?.statusCode, e?.body || e?.message);
     }
   }
+  return sent;
 }

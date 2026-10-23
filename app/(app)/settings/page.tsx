@@ -1,4 +1,5 @@
 'use client';
+import { ACCENTS } from '@/lib/theme';
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -12,7 +13,6 @@ import { Avatar } from '@/components/app-shell';
 
 const OCC = [['student', 'Student'], ['professional', 'Salaried professional'], ['self_employed', 'Self-employed'], ['homemaker', 'Household manager'], ['other', 'Other']];
 const INC = [['none', 'No regular income'], ['<10k', 'Under ₹10,000'], ['10k-25k', '₹10k – ₹25k'], ['25k-50k', '₹25k – ₹50k'], ['50k-1L', '₹50k – ₹1L'], ['1L-2L', '₹1L – ₹2L'], ['2L+', 'Above ₹2L']];
-const ACCENTS: Record<string, string> = { teal: '#0f766e', ocean: '#1d4ed8', sunset: '#c2410c', royal: '#6d28d9', gold: '#a16207' };
 
 function Section({ icon: Icon, title, children }: { icon: any; title: string; children: React.ReactNode }) {
   return (
@@ -43,7 +43,6 @@ export default function SettingsPage() {
       toast.error(e.message);
     }
   }
-  const ownedThemes = ['teal', ...(store?.filter((s) => s.type === 'theme' && (s.owned || s.active)).map((s) => s.value) ?? [])];
   const ownedFrames = store?.filter((s) => s.type === 'frame' && (s.owned || s.active)).map((s) => s.value) ?? [];
 
   return (
@@ -93,17 +92,36 @@ export default function SettingsPage() {
 
         <Section icon={Palette} title="Appearance">
           <div className="space-y-4">
-            <Segmented value={f.theme} onChange={(v) => save({ theme: v }, 'Theme updated')} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'system', label: 'System' }]} />
+            <Segmented value={f.theme} onChange={(v) => { const dark = v === 'dark' || (v === 'system' && matchMedia('(prefers-color-scheme: dark)').matches); document.documentElement.classList.toggle('dark', dark); try { localStorage.setItem('ww-theme', v); } catch {} setF({ ...f, theme: v }); save({ theme: v }, 'Appearance updated'); }} options={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }, { value: 'system', label: 'System' }]} />
             <div>
-              <Label>Accent colour</Label>
-              <div className="flex flex-wrap gap-2">
-                {Object.entries(ACCENTS).map(([k, c]) => {
-                  const owned = ownedThemes.includes(k);
+              <Label>Colour theme</Label>
+              <div className="grid grid-cols-3 gap-2">
+                {ACCENTS.map((a) => {
+                  const on = (f.accent || 'teal') === a.id;
                   return (
-                    <button key={k} disabled={!owned} title={owned ? k : `Unlock ${k} in the Rewards store`} onClick={() => save({ accent: k }, 'Theme applied')} className={cn('h-9 w-9 rounded-full ring-offset-2 ring-offset-card disabled:opacity-25', f.accent === k && 'ring-2 ring-fg')} style={{ background: c }} aria-label={`${k} accent${owned ? '' : ' (locked)'}`} />
+                    <button
+                      key={a.id}
+                      type="button"
+                      onClick={() => {
+                        if (on) return;
+                        document.documentElement.dataset.accent = a.id;
+                        try { localStorage.setItem('ww-accent', a.id); } catch {}
+                        setF({ ...f, accent: a.id });
+                        save({ accent: a.id }, `${a.label} theme on`);
+                      }}
+                      className={cn('flex flex-col items-center gap-2 rounded-xl border p-3 text-sm font-medium transition', on ? 'border-primary bg-primary-soft text-fg' : 'border-border hover:bg-soft')}
+                      aria-pressed={on}
+                    >
+                      <span className="flex -space-x-1.5">
+                        <span className="h-6 w-6 rounded-full ring-2 ring-card" style={{ background: a.light }} />
+                        <span className="h-6 w-6 rounded-full ring-2 ring-card" style={{ background: a.dark }} />
+                      </span>
+                      {a.label}
+                    </button>
                   );
                 })}
               </div>
+              <p className="mt-2 text-xs text-muted">Each theme has a light and a dark version, so it works in Light, Dark and System mode.</p>
             </div>
             {ownedFrames.length > 0 && (
               <div><Label>Avatar frame</Label><div className="flex flex-wrap gap-2"><Chip active={!f.avatar_frame} onClick={() => save({ avatar_frame: null })}>None</Chip>{ownedFrames.map((fr) => <Chip key={fr} active={f.avatar_frame === fr} onClick={() => save({ avatar_frame: fr })} className="capitalize">{fr}</Chip>)}</div></div>
@@ -138,40 +156,83 @@ export default function SettingsPage() {
 }
 
 function PushToggle() {
-  const [state, setState] = useState<'unsupported' | 'off' | 'on' | 'noserver' | 'loading'>('loading');
+  const [state, setState] = useState<'unsupported' | 'ios-install' | 'blocked' | 'off' | 'on' | 'loading'>('loading');
+  const [busy, setBusy] = useState(false);
   useEffect(() => {
     (async () => {
-      if (!('serviceWorker' in navigator) || !('PushManager' in window)) return setState('unsupported');
-      const { publicKey } = await api<any>('/api/push/subscribe');
-      if (!publicKey) return setState('noserver');
+      const ios = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+      const standalone = window.matchMedia('(display-mode: standalone)').matches || (navigator as any).standalone === true;
+      if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return setState(ios && !standalone ? 'ios-install' : 'unsupported');
+      if (Notification.permission === 'denied') return setState('blocked');
       const reg = await navigator.serviceWorker.getRegistration();
       const sub = await reg?.pushManager.getSubscription();
       setState(sub ? 'on' : 'off');
     })().catch(() => setState('unsupported'));
   }, []);
   async function enable() {
+    setBusy(true);
     try {
       const perm = await Notification.requestPermission();
-      if (perm !== 'granted') return toast.error('Notifications are blocked in your browser');
+      if (perm !== 'granted') {
+        setState(perm === 'denied' ? 'blocked' : 'off');
+        return toast.error('Notifications weren’t allowed');
+      }
       const { publicKey } = await api<any>('/api/push/subscribe');
       const reg = (await navigator.serviceWorker.getRegistration()) || (await navigator.serviceWorker.register('/sw.js'));
       await navigator.serviceWorker.ready;
       const key = Uint8Array.from(atob(publicKey.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (publicKey.length % 4)) % 4)), (c) => c.charCodeAt(0));
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      let sub = await reg.pushManager.getSubscription();
+      if (sub) await sub.unsubscribe();
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       await api('/api/push/subscribe', { body: sub.toJSON() });
       setState('on');
-      toast.success('Push notifications on');
+      toast.success('Push notifications are on for this device');
     } catch (e: any) {
-      toast.error(e.message || 'Could not enable push');
+      toast.error(e.message || 'Could not turn on push');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function disable() {
+    setBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = await reg?.pushManager.getSubscription();
+      if (sub) {
+        await api('/api/push/subscribe', { method: 'DELETE', body: { endpoint: sub.endpoint } });
+        await sub.unsubscribe();
+      }
+      setState('off');
+      toast.success('Push notifications off for this device');
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function test() {
+    try {
+      await api('/api/push/test', { body: {} });
+      toast.success('Test sent — it should pop up in a few seconds');
+    } catch (e: any) {
+      toast.error(e.message);
     }
   }
   if (state === 'loading') return null;
-  if (state === 'unsupported') return <p className="text-xs text-muted">This browser doesn’t support push. In-app notifications (the bell) still work.</p>;
-  if (state === 'noserver') return <p className="text-xs text-muted">Push isn’t configured on this server (set VAPID keys). In-app notifications still work.</p>;
+  if (state === 'unsupported') return <p className="text-xs text-muted">This browser doesn’t support push notifications. You’ll still see alerts under the bell icon.</p>;
+  if (state === 'ios-install') return <p className="rounded-xl bg-soft p-3 text-xs text-muted">On iPhone, push works once Wealthwise is on your Home Screen: tap <b>Share → Add to Home Screen</b>, open it from there, and come back here to turn it on.</p>;
+  if (state === 'blocked') return <p className="rounded-xl bg-soft p-3 text-xs text-muted">Notifications are blocked for this site. Allow them in your browser’s site settings (the icon left of the address bar), then reload this page.</p>;
   return (
-    <div className="flex items-center justify-between">
-      <span className="text-sm">Push notifications on this device</span>
-      {state === 'on' ? <span className="text-sm font-medium text-good">On</span> : <Button size="sm" variant="outline" onClick={enable}>Turn on</Button>}
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm">Push notifications on this device</span>
+        {state === 'on' ? (
+          <Button size="sm" variant="outline" disabled={busy} onClick={disable}>Turn off</Button>
+        ) : (
+          <Button size="sm" disabled={busy} onClick={enable}>Turn on</Button>
+        )}
+      </div>
+      {state === 'on' && (
+        <button type="button" onClick={test} className="text-xs font-medium text-primary hover:underline">Send me a test notification</button>
+      )}
     </div>
   );
 }

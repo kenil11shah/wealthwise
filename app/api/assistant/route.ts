@@ -15,7 +15,7 @@ export async function POST(req: Request) {
     const enc = new TextEncoder();
     const stream = new ReadableStream({
       async start(controller) {
-        controller.enqueue(enc.encode(JSON.stringify({ t: 'cap', v: cap }) + '\n'));
+        if (cap) controller.enqueue(enc.encode(JSON.stringify({ t: 'cap', v: cap }) + '\n'));
         try {
           for await (const ev of chat(u.id, String(message || ''))) controller.enqueue(enc.encode(JSON.stringify(ev) + '\n'));
         } catch (e: any) {

@@ -177,7 +177,7 @@ export async function ledger(userId: string, limit = 60) {
 
 // ---------- rewards store ----------
 export async function storeItems(userId: string) {
-  const items = await q<any>(`select * from rewards order by sort`);
+  const items = await q<any>(`select * from rewards where type <> 'theme' order by sort`);
   const [p] = await q<any>(`select accent, avatar_frame, advanced_analytics, extra_icons, coin_balance from profiles where id=$1`, [userId]);
   const owned = await q<{ reward_id: string }>(`select distinct reward_id from redemptions where user_id=$1`, [userId]);
   const ownedSet = new Set(owned.map((o) => o.reward_id));

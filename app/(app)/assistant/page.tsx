@@ -8,11 +8,23 @@ import { Bars, Donut } from '@/components/charts';
 import { Chip, cn, Rich } from '@/components/ui';
 import { Logo } from '@/components/app-shell';
 
+type ChartData = { type: 'bar' | 'pie'; title: string; data: { label: string; value: number }[] };
+
+/** Only keep a chart that is safe to draw (old or malformed data is dropped instead of crashing the page). */
+function safeChart(c: any): ChartData | undefined {
+  if (!c || typeof c !== 'object' || !Array.isArray(c.data)) return undefined;
+  const data = c.data
+    .filter((d: any) => d && Number.isFinite(Number(d.value)))
+    .map((d: any) => ({ label: String(d.label ?? '—'), value: Number(d.value) }));
+  if (!data.length) return undefined;
+  return { type: c.type === 'pie' ? 'pie' : 'bar', title: String(c.title ?? ''), data };
+}
+
 interface Msg {
   id: string;
   role: 'user' | 'assistant';
   content: string;
-  chart?: any;
+  chart?: ChartData;
   followups?: string[];
   pending?: boolean;
 }
@@ -33,7 +45,16 @@ export default function AssistantPage() {
   useEffect(() => {
     if (history && !loaded.current) {
       loaded.current = true;
-      setMsgs(history.map((h) => ({ id: h.id, role: h.role, content: h.content, chart: h.meta?.chart, followups: h.meta?.followups })));
+      const rows = Array.isArray(history) ? history : [];
+      setMsgs(
+        rows.map((h: any, i: number) => ({
+          id: String(h?.id ?? 'h' + i),
+          role: h?.role === 'user' ? 'user' : 'assistant',
+          content: typeof h?.content === 'string' ? h.content : '',
+          chart: safeChart(h?.meta?.chart),
+          followups: Array.isArray(h?.meta?.followups) ? h.meta.followups.filter((f: unknown) => typeof f === 'string') : undefined,
+        })),
+      );
     }
   }, [history]);
   useEffect(() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), [msgs]);
@@ -62,14 +83,19 @@ export default function AssistantPage() {
         buf = lines.pop() || '';
         for (const line of lines) {
           if (!line.trim()) continue;
-          const ev = JSON.parse(line);
+          let ev: any;
+          try {
+            ev = JSON.parse(line);
+          } catch {
+            continue;
+          }
           setMsgs((m) =>
             m.map((x) => {
               if (x.id !== aid) return x;
-              if (ev.t === 'text') return { ...x, content: x.content + ev.v };
-              if (ev.t === 'chart') return { ...x, chart: ev.v };
-              if (ev.t === 'followups') return { ...x, followups: ev.v };
-              if (ev.t === 'error') return { ...x, content: x.content || ev.v };
+              if (ev.t === 'text') return { ...x, content: x.content + String(ev.v ?? '') };
+              if (ev.t === 'chart') return { ...x, chart: safeChart(ev.v) };
+              if (ev.t === 'followups') return { ...x, followups: Array.isArray(ev.v) ? ev.v.map(String) : undefined };
+              if (ev.t === 'error') return { ...x, content: x.content || String(ev.v ?? '') };
               if (ev.t === 'done') return { ...x, pending: false };
               return x;
             }),
@@ -101,18 +127,19 @@ export default function AssistantPage() {
   }
 
   const empty = msgs.length === 0;
+  const chips: string[] = Array.isArray(sugg?.chips) ? sugg.chips.filter((c: unknown) => typeof c === 'string') : [];
   return (
     <div className="mx-auto flex h-[calc(100dvh-9.5rem)] max-w-3xl flex-col lg:h-[calc(100dvh-6.5rem)]">
       <div className="mb-3 flex items-center gap-3">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl font-bold tracking-tight">Ask Wealthwise</h1>
           <p className="text-xs text-muted">
-            {sugg?.ai ? <><Sparkles className="mr-1 inline h-3 w-3" />Claude answers from your own data</> : 'Answers from your own data · offline engine (add ANTHROPIC_API_KEY for Claude)'}
+            {sugg?.ai ? <><Sparkles className="mr-1 inline h-3 w-3" />Claude answers from your own data</> : 'Answers come from your own expenses — every number is calculated, never guessed'}
             {cap && ` · ${cap.cap - cap.used} questions left today`}
           </p>
         </div>
         {!empty && (
-          <button className="ml-auto flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:bg-soft" onClick={async () => { await api('/api/assistant', { method: 'DELETE' }); setMsgs([]); qc.invalidateQueries({ queryKey: ['assistant'] }); }}>
+          <button className="ml-auto flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-xs text-muted hover:bg-soft" onClick={async () => { await api('/api/assistant', { method: 'DELETE' }); setMsgs([]); qc.invalidateQueries({ queryKey: ['assistant'] }); }}>
             <RotateCcw className="h-3.5 w-3.5" /> New chat
           </button>
         )}
@@ -123,9 +150,11 @@ export default function AssistantPage() {
           <div className="flex h-full flex-col items-center justify-center text-center">
             <Logo size={44} />
             <p className="mt-3 font-semibold">Ask anything about your money</p>
-            <p className="mt-1 max-w-sm text-sm text-muted">In English, Hindi or Hinglish — “Is mahine sabse zyada kahan kharch hua?”</p>
+            <p className="mt-1 max-w-sm text-sm text-muted">
+              {sugg?.empty ? 'Add a few expenses first — then ask about them here.' : 'In English or Hinglish — “Is mahine sabse zyada kahan kharch hua?”'}
+            </p>
             <div className="mt-5 flex max-w-xl flex-wrap justify-center gap-2">
-              {sugg?.chips.map((c: string) => <Chip key={c} onClick={() => ask(c)} className="h-auto py-1.5 text-left">{c}</Chip>)}
+              {chips.map((c) => <Chip key={c} onClick={() => ask(c)} className="h-auto py-1.5 text-left">{c}</Chip>)}
             </div>
           </div>
         )}
@@ -135,10 +164,10 @@ export default function AssistantPage() {
               {m.role === 'assistant' ? (
                 <>
                   {m.content ? <Rich text={m.content} className="text-fg/90 [&_strong]:text-fg" /> : <span className="inline-flex gap-1 py-1"><span className="h-2 w-2 animate-bounce rounded-full bg-muted" /><span className="h-2 w-2 animate-bounce rounded-full bg-muted [animation-delay:.15s]" /><span className="h-2 w-2 animate-bounce rounded-full bg-muted [animation-delay:.3s]" /></span>}
-                  {m.chart && m.chart.data?.length > 0 && (
+                  {m.chart && (
                     <div className="mt-3 rounded-xl bg-card p-2">
                       <p className="mb-1 px-1 text-xs font-medium text-muted">{m.chart.title}</p>
-                      {m.chart.type === 'pie' ? <Donut height={170} data={m.chart.data} /> : <Bars height={170} data={m.chart.data.map((d: any) => ({ ...d, label: d.label.length > 12 ? d.label.slice(0, 11) + '…' : d.label }))} money={!/%/.test(m.chart.title)} />}
+                      {m.chart.type === 'pie' ? <Donut height={170} data={m.chart.data} /> : <Bars height={170} data={m.chart.data.map((d) => ({ ...d, label: d.label.length > 12 ? d.label.slice(0, 11) + '…' : d.label }))} money={!/%/.test(m.chart.title)} />}
                     </div>
                   )}
                 </>
@@ -156,9 +185,9 @@ export default function AssistantPage() {
         <div ref={endRef} />
       </div>
 
-      {!empty && sugg && (
+      {!empty && chips.length > 0 && (
         <div className="-mx-1 mt-2 flex gap-2 overflow-x-auto px-1 pb-1 scrollbar-none">
-          {sugg.chips.slice(0, 8).map((c: string) => <Chip key={c} onClick={() => ask(c)} className="text-xs">{c}</Chip>)}
+          {chips.slice(0, 8).map((c) => <Chip key={c} onClick={() => ask(c)} className="text-xs">{c}</Chip>)}
         </div>
       )}
       <form className="mt-2 flex items-center gap-2" onSubmit={(e) => { e.preventDefault(); ask(input); }}>
@@ -169,7 +198,7 @@ export default function AssistantPage() {
           value={input}
           onChange={(e) => setInput(e.target.value)}
           placeholder="Ask about your spending…"
-          className="h-11 flex-1 rounded-xl border border-border bg-card px-4 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
+          className="h-11 min-w-0 flex-1 rounded-xl border border-border bg-card px-4 outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
           aria-label="Your question"
           maxLength={600}
         />

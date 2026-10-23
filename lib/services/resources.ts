@@ -251,13 +251,22 @@ export async function createGoal(userId: string, raw: unknown) {
   return row;
 }
 export async function updateGoal(userId: string, id: string, raw: unknown) {
+  const body = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const g = GoalInput.partial().extend({ status: z.enum(['active', 'archived']).optional() }).parse(raw);
+  const [cur] = await q<any>(`select * from goals where id=$1 and user_id=$2`, [id, userId]);
+  if (!cur) throw new HttpError(404, 'Goal not found');
+  const clearDeadline = 'deadline' in body && !body.deadline;
+  if (g.deadline && g.deadline < todayIST()) throw new HttpError(400, 'Pick a date in the future');
+  // Raising the target of a finished goal re-opens it.
+  const reopen = cur.status === 'completed' && g.target_inr != null && g.target_inr > cur.saved_inr;
   const [row] = await q(
-    `update goals set name=coalesce($3,name), target_inr=coalesce($4,target_inr), deadline=coalesce($5,deadline), icon=coalesce($6,icon),
-       status=coalesce($7,status) where id=$1 and user_id=$2 returning *`,
-    [id, userId, g.name ?? null, g.target_inr ?? null, g.deadline ?? null, g.icon ?? null, g.status ?? null],
+    `update goals set name=coalesce($3,name), target_inr=coalesce($4,target_inr),
+       deadline=case when $8::boolean then null else coalesce($5::date,deadline) end, icon=coalesce($6,icon),
+       status=case when $9::boolean then 'active' else coalesce($7,status) end,
+       completed_at=case when $9::boolean then null else completed_at end
+     where id=$1 and user_id=$2 returning *`,
+    [id, userId, g.name ?? null, g.target_inr ?? null, g.deadline ?? null, g.icon ?? null, g.status ?? null, clearDeadline, reopen],
   );
-  if (!row) throw new HttpError(404, 'Not found');
   await maybeCompleteGoal(userId, id);
   return row;
 }
@@ -275,7 +284,9 @@ async function maybeCompleteGoal(userId: string, id: string, at?: string) {
   const [g] = await q<any>(`select * from goals where id=$1 and user_id=$2`, [id, userId]);
   if (!g || g.status !== 'active' || g.saved_inr < g.target_inr) return false;
   await q(`update goals set status='completed', completed_at=coalesce($2::timestamptz, now()) where id=$1`, [id, at ?? null]);
-  await award(userId, 'goal_complete', COINS.GOAL_COMPLETE, { refId: id, note: g.name, at, day: at?.slice(0, 10) });
+  // Coins once per goal, even if its target is later edited and it completes again.
+  const paid = await q(`select 1 from coin_ledger where user_id=$1 and event_type='goal_complete' and ref_id=$2`, [userId, id]);
+  if (!paid.length) await award(userId, 'goal_complete', COINS.GOAL_COMPLETE, { refId: id, note: g.name, at, day: at?.slice(0, 10) });
   await grantBadge(userId, 'goal_getter', at);
   await notify(userId, { kind: 'goal', title: `${g.icon} Goal reached: ${g.name}!`, body: `You saved ${inr(g.target_inr)}. +${COINS.GOAL_COMPLETE} coins.`, link: '/goals', dedupe: `goal-${id}`, at });
   return true;

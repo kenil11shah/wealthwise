@@ -34,16 +34,25 @@ export function periodRange(period: string, today = todayIST()): Range {
       return { from: addMonths(ms, -3), to: addDays(ms, -1), label: 'the last 3 months' };
     case 'this_year':
     case 'year':
-      return { from: today.slice(0, 4) + '-01-01', to: today, label: today.slice(0, 4) };
+      return { from: today.slice(0, 4) + '-01-01', to: today, label: 'this year' };
     case 'this_month':
     case 'month':
       return { from: ms, to: today, label: 'this month' };
-    default:
+    default: {
+      const nDays = p.match(/^last_(\d{1,3})_days$/);
+      if (nDays) {
+        const n = Math.max(1, Math.min(366, Number(nDays[1])));
+        return { from: addDays(today, -(n - 1)), to: today, label: `the last ${n} days` };
+      }
+      if (/^\d{4}$/.test(p)) {
+        return { from: p + '-01-01', to: p === today.slice(0, 4) ? today : p + '-12-31', label: p === today.slice(0, 4) ? 'this year' : p };
+      }
       if (/^\d{4}-\d{2}(-\d{2})?$/.test(p)) {
         const m = monthStart(p.length === 7 ? p + '-01' : p);
         return { from: m, to: m === ms ? today : monthEnd(m), label: fmtMonth(m) };
       }
       return { from: ms, to: today, label: 'this month' };
+    }
   }
 }
 

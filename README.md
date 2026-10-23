@@ -86,25 +86,28 @@ min(cut% × avoidable, goal gap ÷ weeks left), cut starts at 30%, +10/week on s
 saving into the chosen goal jar; forecast ladder (cold start → weighted average → regression with festival/seasonal/day-count
 effects, range from past error spread); overspend projection with crossing date.
 
-**Goals & budgets** — goal jars (add money, weekly-savings jar), category budgets with 80%/100% alerts (70% in payday mode),
+**Goals & budgets** — goal jars (add money, edit name/target/deadline, pick or unpick the weekly-savings jar), category budgets with 80%/100% alerts (70% in payday mode),
 AI budget suggestion (50/30/20 adapted to tags), 24-hour / 7-day cool-off wishlist, festival & wedding-season planner, kirana list.
 
 **Gamification** — every PRD coin rule with limits, append-only coin ledger (DB trigger blocks updates), streaks with freezes
-(max 2), 5 levels, 14 badges, 7 challenges, rewards store (themes, avatar frames, streak freeze, icon pack, advanced analytics),
+(max 2), 5 levels, 14 badges, 7 challenges, rewards store (avatar frames, streak freeze, icon pack, advanced analytics),
 anti-gaming (<₹1, >3 edits in 5 min → coins reversed, capped wishlist rewards).
 
-**Ask Wealthwise** — the 12 pre-built chips (shown based on your data), free questions in English/Hindi/Hinglish, streamed answers
-with bold numbers, mini charts, follow-up chips, mic input, financial-advice guardrail.
+**Ask Wealthwise** — pre-built questions chosen from your own data (only ones that have a real answer), free questions in
+English/Hinglish about any period ("in September", "last 30 days"), category or shop ("Uber", "Netflix"), budgets, goals, savings,
+forecasts, what-ifs and affordability; streamed answers with bold numbers, mini charts, follow-up chips, mic input,
+financial-advice guardrail. Without an API key a built-in engine (`lib/ai/question.ts` + `ruleChat`) answers with exact SQL numbers,
+free and unlimited; with `ANTHROPIC_API_KEY` Claude answers through the same tools (daily cap applies).
 
-**Reports & weekly review** — monthly report page with AI 5-line summary (+30 coins on review), PDF download, share;
+**Reports & weekly review** — monthly report page with AI 5-line summary (+30 coins on review), themed PDF download (built in the browser with pdf-lib, server fallback at `/api/reports/[month]/pdf`), share;
 weekly review with 3 insights + 1 action, history of targets hit/missed.
 
-**Notifications & jobs** — in-app notification centre + Web Push (service worker, VAPID). Scheduled jobs (daily recurring +
+**Notifications & jobs** — in-app notification centre + Web Push (service worker; VAPID keys are generated once and stored in the database unless set in env), with a test-notification button. Scheduled jobs (daily recurring +
 challenges, 21:00 streak-at-risk, 22:00 budget check + early warnings, Sunday 23:00 weekly close + insights, 1st-of-month budget
 coins + carry-forward + report) run via `/api/cron/*` **and** lazily whenever a user opens the app, so they work locally with no scheduler.
 
 **Settings** — profile, occupation, income, payday, Neutral cut %, savings cap, default payment mode, reminder time, notifications,
-push, light/dark/system theme, unlocked accent themes and frames, custom categories (emoji + colour), password, CSV export,
+push, light/dark/system mode with 3 free colour themes (Teal, Ocean, Violet), unlocked avatar frames, custom categories (emoji + colour), password, CSV export,
 permanent account deletion (DPDP Act 2023).
 
 **PWA** — manifest, icons, offline page, installable on Android/iOS. Mobile-first: bottom tab bar + centre "+" on phones,
@@ -116,7 +119,7 @@ Not built (P2 in the PRD): split expenses with friends, Hindi UI, real-world par
 
 Next.js 15 (App Router) + TypeScript · Tailwind CSS 4 with shadcn-style components (Radix) · Recharts · TanStack Query · Zod ·
 Postgres (embedded PGlite locally, Supabase in production via `DATABASE_URL`) · bcrypt + signed JWT session cookies ·
-Anthropic TypeScript SDK · @react-pdf/renderer · web-push · Vitest + Playwright.
+Anthropic TypeScript SDK · pdf-lib (Inter font, OFL) · web-push · Vitest + Playwright.
 
 > **Difference from the PRD:** the PRD names Supabase Auth and RLS policies on `auth.uid()`. This build uses its own auth so it
 > runs locally with zero setup and on any host. All database access is server-side and every query is scoped to the signed-in

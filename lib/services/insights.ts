@@ -77,7 +77,7 @@ export function ruleInsights(s: Awaited<ReturnType<typeof weekStats>>): WeeklyIn
   }
   if (s.food_delivery.orders >= 2) out.push(`**${s.food_delivery.orders} food-delivery orders** cost **${inr(s.food_delivery.total)}** this week.`);
   if (s.weekend_share_pct >= 45) out.push(`**${s.weekend_share_pct}%** of your spending happened on the weekend.`);
-  out.push(`Your Regret score is **${s.regret_score}/100** — ${s.regret_score <= 15 ? 'excellent, very little avoidable spend' : s.regret_score <= 30 ? 'decent, with room to trim' : 'a lot of this week was avoidable'}.`);
+  out.push(`Your Regret score is **${s.regret_score}/100** — ${s.regret_score <= 20 ? 'healthy, very little of it was unnecessary' : s.regret_score <= 40 ? 'okay, with room to trim' : 'a lot of this week was avoidable'}.`);
   if (s.late_night_unnecessary_count >= 2) out.push(`**${s.late_night_unnecessary_count}** unnecessary buys happened after 10 pm.`);
   const topUnnec = [...s.categories].sort((a, b) => b.unnecessary - a.unnecessary)[0];
   const action =

@@ -32,14 +32,11 @@
   --primary-soft: #0f2f2b;
   color-scheme: dark;
 }
-[data-accent='ocean'] { --primary: #1d4ed8; --primary-2: #3b82f6; --primary-soft: #dbeafe; }
-.dark[data-accent='ocean'] { --primary: #60a5fa; --primary-2: #93c5fd; --primary-fg: #0b1730; --primary-soft: #13233f; }
-[data-accent='sunset'] { --primary: #c2410c; --primary-2: #f97316; --primary-soft: #ffedd5; }
-.dark[data-accent='sunset'] { --primary: #fb923c; --primary-2: #fdba74; --primary-fg: #2a1205; --primary-soft: #3a1d0c; }
-[data-accent='royal'] { --primary: #6d28d9; --primary-2: #8b5cf6; --primary-soft: #ede9fe; }
-.dark[data-accent='royal'] { --primary: #a78bfa; --primary-2: #c4b5fd; --primary-fg: #1b0f33; --primary-soft: #241a3d; }
-[data-accent='gold'] { --primary: #a16207; --primary-2: #eab308; --primary-soft: #fef9c3; }
-.dark[data-accent='gold'] { --primary: #facc15; --primary-2: #fde047; --primary-fg: #2a2205; --primary-soft: #2f2a0f; }
+/* Colour themes (Settings → Appearance). Teal is the default in :root / .dark above. */
+:root[data-accent='ocean'] { --primary: #1d4ed8; --primary-2: #3b82f6; --primary-fg: #ffffff; --primary-soft: #dbeafe; }
+:root.dark[data-accent='ocean'] { --primary: #60a5fa; --primary-2: #93c5fd; --primary-fg: #0b1730; --primary-soft: #13233f; }
+:root[data-accent='royal'] { --primary: #6d28d9; --primary-2: #8b5cf6; --primary-fg: #ffffff; --primary-soft: #ede9fe; }
+:root.dark[data-accent='royal'] { --primary: #a78bfa; --primary-2: #c4b5fd; --primary-fg: #1b0f33; --primary-soft: #241a3d; }
 
 @theme inline {
   --color-bg: var(--bg);

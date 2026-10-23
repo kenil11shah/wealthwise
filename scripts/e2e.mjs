@@ -86,7 +86,48 @@ await shot('08-assistant');
 const answers = await page.locator('.rounded-bl-md').allInnerTexts();
 answers.forEach((a) => console.log('  🤖', a.replace(/\n/g, ' ').slice(0, 220)));
 
-// pdf + csv
+// reload keeps the chat (history renders without crashing)
+await page.reload();
+await page.waitForSelector('text=Is mahine faltu kharcha kitna hua?');
+log('chat history reloads');
+
+// goals: unselect the weekly jar, edit a target
+await page.goto(BASE + '/goals');
+await page.click('button[aria-label="Stop using this jar for weekly savings"]');
+await page.waitForSelector('text=Weekly savings (auto)');
+log('weekly jar unselected');
+await page.locator('button[aria-label^="Edit "]').first().click();
+await page.getByRole('dialog').locator('input[inputmode=numeric]').fill('60000');
+await page.getByRole('dialog').getByRole('button', { name: 'Save changes' }).click();
+await page.waitForSelector('text=of ₹60,000');
+log('goal target edited');
+
+// themes apply in light and dark
+await page.goto(BASE + '/settings');
+for (const mode of ['Light', 'Dark']) {
+  await page.getByRole('tab', { name: mode, exact: true }).click();
+  await page.locator('button[aria-pressed]:has-text("Ocean")').click();
+  await page.waitForTimeout(400);
+  log(mode, 'ocean →', await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--primary').trim()));
+}
+await page.locator('button[aria-pressed]:has-text("Teal")').click();
+await page.getByRole('tab', { name: 'System', exact: true }).click();
+const push = await (await page.request.get(BASE + '/api/push/subscribe')).json();
+log('push key ready:', !!push.publicKey);
+
+// regret explainer
+await page.goto(BASE + '/insights?tab=regret');
+await page.getByRole('tab', { name: /Regret/ }).click().catch(() => {});
+await page.waitForSelector('text=Understanding your Regret score');
+log('regret explainer shown');
+
+// report PDF built in the browser
+const months = await (await page.request.get(BASE + '/api/reports')).json();
+await page.goto(BASE + '/reports/' + months[1].key);
+const [dl] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: /Download PDF/ }).click()]);
+log('browser pdf', dl.suggestedFilename());
+
+// pdf (server link) + csv
 const pdf = await page.request.get(BASE + '/api/reports/' + (await (await page.request.get(BASE + '/api/reports')).json())[1].key + '/pdf');
 log('pdf', pdf.status(), pdf.headers()['content-type'], (await pdf.body()).length, 'bytes');
 const fs = await import('node:fs'); fs.writeFileSync('e2e-shots/report.pdf', await pdf.body());

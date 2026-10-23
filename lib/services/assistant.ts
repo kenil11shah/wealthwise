@@ -1,9 +1,10 @@
 // "Ask Wealthwise" (PRD §5.6). Claude Sonnet answers using read-only tools; every number comes from a tool.
 // Without an API key, a deterministic intent engine answers using the very same tools.
 import { q } from '../db';
-import { HttpError } from '../auth';
+import { HttpError, rateLimit } from '../auth';
 import { claude, hasClaude, SMART_MODEL, useAiBudget } from '../ai/claude';
-import { addMonths, fmtMonth, monthStart, todayIST, addDays, dayOfMonth } from '../dates';
+import { addMonths, fmtMonth, monthStart, todayIST, addDays, dayOfMonth, weekStart } from '../dates';
+import { candidateKeywords, detectPeriod, onWhat, when } from '../ai/question';
 import { inr, NECESSITY_LABELS, PAYMENT_LABELS } from '../format';
 import { findAmounts } from '../ai/hinglish';
 import { simulateCut } from '../finance/savings';
@@ -15,20 +16,6 @@ import { listCategories } from './categories';
 const FOOD_DELIVERY = ['swiggy', 'zomato', 'domino', 'eatsure', 'faasos', 'box8', 'behrouz', 'pizza hut', 'kfc', 'mcdonald'];
 const CABS = ['ola', 'uber', 'rapido', 'blusmart', 'cab', 'taxi'];
 
-export const CHIPS = [
-  'Where did I spend the most this month?',
-  'How much did I spend on food delivery this week?',
-  'How much of my spending was unnecessary this month?',
-  'Am I on track for my savings goal?',
-  'Which budget am I closest to crossing?',
-  'Compare this month with last month.',
-  'What will I probably spend next month?',
-  'If I cut Unnecessary spend by half, how much would I save in a year?',
-  'Can I afford a ₹15,000 phone next month?',
-  'How much did I pay by UPI vs cash this month?',
-  'What are my recurring expenses?',
-  'Give me 3 tips to save more this week.',
-];
 
 // ---------------- tools ----------------
 type Json = Record<string, any>;
@@ -63,11 +50,16 @@ export const tools = {
       where.push(`e.payment_mode=$${params.length}::payment_mode`);
     }
     if (a.search) {
-      const kws = a.search === 'food_delivery' ? FOOD_DELIVERY : a.search === 'cabs' ? CABS : [String(a.search).toLowerCase()];
-      const ors = kws.map((k) => {
-        params.push(`%${k}%`);
-        return `e.name ilike $${params.length}`;
-      });
+      const named = a.search === 'food_delivery' ? FOOD_DELIVERY : a.search === 'cabs' ? CABS : null;
+      const ors = named
+        ? named.map((k) => {
+            params.push(`%${k}%`);
+            return `e.name ilike $${params.length}`;
+          })
+        : [String(a.search).toLowerCase()].map((k) => {
+            params.push('\\m' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+            return `e.name ~* $${params.length}`;
+          });
       where.push(`(${ors.join(' or ')})`);
     }
     const [row] = await q<{ total: number; n: number }>(`select coalesce(sum(e.amount_inr),0) total, count(*)::int n from expenses e where ${where.join(' and ')}`, params);
@@ -273,6 +265,11 @@ export function isHinglish(t: string) {
 }
 
 export async function checkChatCap(userId: string) {
+  // The built-in engine costs nothing, so it only has an anti-abuse limit. The daily cap applies when Claude answers.
+  if (!hasClaude()) {
+    await rateLimit(`chat:${userId}`, 60, 600, 'You’re asking very fast — please wait a few minutes.');
+    return null;
+  }
   const cap = Number(process.env.CHAT_DAILY_CAP || 30);
   const today = todayIST();
   const [p] = await q<{ chat_day: string | null; chat_count: number }>(`select chat_day, chat_count from profiles where id=$1`, [userId]);
@@ -301,25 +298,6 @@ function chartFrom(name: string, res: any): Chart {
   return null;
 }
 
-function followupsFor(intent: string): string[] {
-  const map: Record<string, number[]> = {
-    most: [5, 2, 6],
-    delivery: [7, 11, 2],
-    unnecessary: [7, 11, 0],
-    goals: [8, 11, 6],
-    budget: [6, 0, 11],
-    compare: [0, 6, 2],
-    forecast: [8, 4, 10],
-    cut: [11, 3, 1],
-    afford: [3, 6, 7],
-    modes: [0, 5, 2],
-    recurring: [6, 0, 7],
-    tips: [7, 1, 4],
-    generic: [0, 5, 6],
-  };
-  return (map[intent] || map.generic).map((i) => CHIPS[i]);
-}
-
 export async function* chat(userId: string, message: string): AsyncGenerator<ChatEvent> {
   const text = message.trim().slice(0, 600);
   if (!text) return;
@@ -337,7 +315,7 @@ export async function* chat(userId: string, message: string): AsyncGenerator<Cha
       }
     } else {
       const r = await ruleChat(userId, text);
-      answer = r.text.charAt(0).toUpperCase() + r.text.slice(1);
+      answer = cap1(r.text);
       chart = r.chart;
       intent = r.intent;
       // stream it in small chunks so the UI feels the same
@@ -357,7 +335,7 @@ export async function* chat(userId: string, message: string): AsyncGenerator<Cha
       if (chart) yield { t: 'chart', v: chart };
     }
   }
-  const followups = followupsFor(intent).filter((f) => f.toLowerCase() !== text.toLowerCase());
+  const followups = await followupsFor(userId, intent, text).catch(() => []);
   yield { t: 'followups', v: followups };
   await q(`insert into chat_messages(user_id,role,content,meta) values($1,'assistant',$2,$3::jsonb)`, [userId, answer, JSON.stringify({ chart, followups })]);
   yield { t: 'done' };
@@ -424,284 +402,518 @@ async function* claudeChat(userId: string, text: string): AsyncGenerator<ChatEve
   }
 }
 
-// ---------------- deterministic engine (no API key) ----------------
-function detectPeriod(t: string, dflt = 'this_month') {
-  if (/\b(today|aaj)\b/.test(t)) return 'today';
-  if (/\b(yesterday|kal)\b/.test(t)) return 'yesterday';
-  if (/(last week|pichle hafte|pichhle hafte|previous week)/.test(t)) return 'last_week';
-  if (/(this week|is hafte|iss hafte|week|hafte)/.test(t)) return 'this_week';
-  if (/(last month|pichle mahine|pichhle mahine|previous month)/.test(t)) return 'last_month';
-  if (/(this year|is saal|year)/.test(t)) return 'this_year';
-  if (/(last 30 days|30 din)/.test(t)) return 'last_30_days';
-  return dflt;
-}
+// ---------------- built-in engine (no API key needed) ----------------
+// Understands the common questions people ask about their own spending, in English and Hinglish, and answers with
+// exact numbers from the same tools Claude uses. Every number below comes from SQL — nothing is estimated in text.
 
 const b = (s: string | number) => `**${s}**`;
+const cap1 = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
-export async function ruleChat(userId: string, raw: string): Promise<{ text: string; chart: Chart; intent: string }> {
-  const t = raw.toLowerCase();
+const CATEGORY_WORDS: Record<string, string> = {
+  food: 'Food & Dining', khana: 'Food & Dining', dining: 'Food & Dining', restaurant: 'Food & Dining', restaurants: 'Food & Dining', eating: 'Food & Dining',
+  grocery: 'Groceries', groceries: 'Groceries', sabzi: 'Groceries', kirana: 'Groceries',
+  transport: 'Transport', travel: 'Travel', commute: 'Transport', cab: 'Transport', cabs: 'Transport', fuel: 'Transport',
+  shopping: 'Shopping', clothes: 'Shopping', bills: 'Bills & Utilities', utilities: 'Bills & Utilities', electricity: 'Bills & Utilities',
+  rent: 'Rent & Housing', housing: 'Rent & Housing', health: 'Health & Medical', medical: 'Health & Medical', medicine: 'Health & Medical', medicines: 'Health & Medical',
+  education: 'Education', fees: 'Education', books: 'Education', entertainment: 'Entertainment & Subscriptions', movies: 'Entertainment & Subscriptions', subscriptions: 'Entertainment & Subscriptions',
+  gifts: 'Gifts & Festivals', festival: 'Gifts & Festivals', festivals: 'Gifts & Festivals', investments: 'Investments & Savings', investment: 'Investments & Savings',
+  personal: 'Personal Care', salon: 'Personal Care', fitness: 'Health & Fitness', gym: 'Health & Fitness',
+};
+
+type Cat = { id: string; name: string; emoji: string };
+
+async function findCategory(userId: string, t: string): Promise<Cat | null> {
+  const cats = (await listCategories(userId)) as Cat[];
+  const byName = cats.find((c) => t.includes(c.name.toLowerCase())) || cats.find((c) => c.name.length > 4 && t.includes(c.name.toLowerCase().split(/[ &]/)[0]) && c.name.toLowerCase().split(/[ &]/)[0].length > 4);
+  if (byName) return byName;
+  for (const [w, n] of Object.entries(CATEGORY_WORDS)) {
+    if (new RegExp(`\\b${w}\\b`).test(t)) {
+      const c = cats.find((x) => x.name === n) || cats.find((x) => x.name.toLowerCase().startsWith(n.toLowerCase().split(' ')[0]));
+      if (c) return c;
+    }
+  }
+  return null;
+}
+
+const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** The keyword from the question that matches the most of this user's expense names ("uber" → 12 expenses). */
+async function findMerchant(userId: string, raw: string): Promise<string | null> {
+  let best: { kw: string; n: number } | null = null;
+  for (const kw of candidateKeywords(raw).slice(0, 6)) {
+    const [r] = await q<{ n: number }>(`select count(*)::int n from expenses where user_id=$1 and name ~* $2`, [userId, '\\m' + esc(kw)]);
+    if (r.n > 0 && (!best || r.n > best.n)) best = { kw, n: r.n };
+  }
+  return best?.kw ?? null;
+}
+
+async function topItems(userId: string, from: string, to: string, extra: { categoryId?: string; keyword?: string; necessity?: string } = {}, limit = 3) {
+  const params: unknown[] = [userId, from, to];
+  const where = ['user_id=$1', 'spent_on between $2 and $3'];
+  if (extra.categoryId) { params.push(extra.categoryId); where.push(`category_id=$${params.length}`); }
+  if (extra.keyword) { params.push('\\m' + esc(extra.keyword)); where.push(`name ~* $${params.length}`); }
+  if (extra.necessity) { params.push(extra.necessity); where.push(`necessity=$${params.length}::necessity`); }
+  return q<{ name: string; amount_inr: number; spent_on: string }>(`select name, amount_inr, spent_on from expenses where ${where.join(' and ')} order by amount_inr desc, spent_on desc limit ${limit}`, params);
+}
+
+const ddmm = (d: string) => `${d.slice(8, 10)}/${d.slice(5, 7)}`;
+const listItems = (items: { name: string; amount_inr: number; spent_on: string }[]) => items.map((i) => `${i.name} ${b(inr(i.amount_inr))} (${ddmm(i.spent_on)})`).join(', ');
+
+type Answer = { text: string; chart: Chart; intent: string };
+
+const HI_PERIODS: [RegExp, string][] = [
+  [/\bThis month\b/g, 'Is mahine'], [/\bthis month\b/g, 'is mahine'], [/\bThis week\b/g, 'Is hafte'], [/\bthis week\b/g, 'is hafte'],
+  [/\bLast week\b/g, 'Pichle hafte'], [/\blast week\b/g, 'pichle hafte'], [/\bToday\b/g, 'Aaj'], [/\btoday\b/g, 'aaj'],
+  [/\bYesterday\b/g, 'Kal'], [/\byesterday\b/g, 'kal'], [/\bThis year\b/g, 'Is saal'], [/\bthis year\b/g, 'is saal'],
+];
+
+/** "3%", or "under 1%" for tiny non-zero shares. */
+const sharePct = (part: number, whole: number) => (!whole || !part ? '0%' : part / whole < 0.01 ? 'under 1%' : Math.round((part / whole) * 100) + '%');
+
+export async function ruleChat(userId: string, raw: string): Promise<Answer> {
+  const r = await ruleChatInner(userId, raw);
+  if (isHinglish(raw)) for (const [re, to] of HI_PERIODS) r.text = r.text.replace(re, to);
+  return r;
+}
+
+async function ruleChatInner(userId: string, raw: string): Promise<Answer> {
+  const t = raw.toLowerCase().replace(/[’']/g, "'").trim();
   const hi = isHinglish(raw);
   const L = (en: string, hn: string) => (hi ? hn : en);
+  const today = todayIST();
+  const asked = detectPeriod(raw, today);
+  const P = (dflt: string) => asked ?? dflt;
 
-  if (/(invest|stock|mutual fund|sip kahan|tax|loan le|crypto|share market)/.test(t) && !/(spent|spend|kharch)/.test(t)) {
-    return { intent: 'generic', chart: null, text: L('I can help with your spending, budgets and goals — but not investment, tax or loan advice. Wealthwise gives spending insights, not financial advice.', 'Main aapke kharche, budget aur goals mein madad kar sakta hoon — investment, tax ya loan advice nahi. Wealthwise sirf spending insights deta hai.') };
-  }
+  const [{ n: totalCount }] = await q<{ n: number }>(`select count(*)::int n from expenses where user_id=$1`, [userId]);
 
-  // afford
-  if (/(afford|le sakt|kharid sakt|khareed sakt|buy .* next month)/.test(t)) {
-    const amt = findAmounts(t.replace(/₹/g, ' rs '))[0]?.value ?? findAmounts(t)[0]?.value;
-    if (!amt) return { intent: 'afford', chart: null, text: L('How much is it? Try "Can I afford a ₹15,000 phone next month?"', 'Kitne ka hai? Jaise: "Kya main agle mahine ₹15,000 ka phone le sakti hoon?"') };
-    const r = await tools.check_affordability(userId, { amount: amt });
-    const v = { yes: L('Yes, comfortably', 'Haan, aaram se'), tight: L("It's tight", 'Thoda tight hai'), no: L('Not right now', 'Abhi nahi') }[r.verdict];
+  // greetings / help
+  if (/^(hi+|hello|hey|namaste|hola|yo|help|start)\b[!. ]*$/.test(t) || /(what can you (do|answer)|what can i ask|how do(es)? (this|you) work|kya puch)/.test(t)) {
     return {
-      intent: 'afford',
-      chart: { type: 'bar', title: r.month, data: [{ label: 'Income', value: r.expected_income_inr }, { label: 'Forecast spend', value: r.forecast_spend_inr }, { label: 'Goal savings', value: r.goal_contributions_needed_inr }, { label: 'Headroom', value: Math.max(0, r.headroom_inr) }] },
-      text:
-        `${b(v)} — ` +
-        L(
-          `in ${r.month} you're expected to earn about ${b(inr(r.expected_income_inr))} and spend about ${b(inr(r.forecast_spend_inr))} (up to ${b(inr(r.forecast_spend_high_inr))}), with ${b(inr(r.goal_contributions_needed_inr))} going to your goals. That leaves roughly ${b(inr(r.headroom_inr))} for a ${b(inr(amt))} purchase.`,
-          `${r.month} mein expected income ${b(inr(r.expected_income_inr))}, forecast kharcha ${b(inr(r.forecast_spend_inr))} (max ${b(inr(r.forecast_spend_high_inr))}) aur goals ke liye ${b(inr(r.goal_contributions_needed_inr))}. Toh ${b(inr(amt))} ke liye lagbhag ${b(inr(r.headroom_inr))} bachte hain.`,
-        ) +
-        (r.verdict !== 'yes' ? L(' Parking it on your cool-off list for a week could help.', ' Ise ek hafte cool-off list par rakh ke dekho.') : ''),
+      intent: 'help',
+      chart: null,
+      text: L(
+        'Hi! I answer questions about **your own** spending, using the expenses you log. You can ask things like:\n• Where did I spend the most this month?\n• How much did I spend on Swiggy in September?\n• Which budget am I closest to crossing?\n• Can I afford a ₹10,000 purchase next month?' +
+          (totalCount ? '' : '\nAdd a few expenses first — then I’ll have something to work with.'),
+        'Namaste! Main aapke **apne** kharche ke sawaalon ka jawab deta hoon. Jaise:\n• Is mahine sabse zyada kahan kharch hua?\n• September mein Swiggy par kitna gaya?\n• Kaunsa budget cross hone wala hai?',
+      ),
     };
   }
 
-  // what-if cut
-  if (/(cut|half|aadha|kam kar|reduce)/.test(t) && /(unnecessary|faltu|delivery|food|shopping|spend|kharch|entertainment|%)/.test(t)) {
-    const pctM = t.match(/(\d{1,3})\s*%/);
-    const pct = pctM ? Number(pctM[1]) : /(half|aadha|50)/.test(t) ? 50 : 50;
-    const target = /delivery|swiggy|zomato/.test(t) ? 'food delivery' : /shopping/.test(t) ? 'Shopping' : /entertainment|subscription/.test(t) ? 'Entertainment & Subscriptions' : /food/.test(t) ? 'Food & Dining' : 'unnecessary';
+  if (/(invest|stock|mutual fund|sip kahan|which sip|tax|loan le|loan lena|crypto|share market|insurance)/.test(t) && !/(spent|spend|kharch|how much|kitna)/.test(t)) {
+    return { intent: 'advice', chart: null, text: L('I can help with your spending, budgets and goals — but not investment, tax, insurance or loan advice. Wealthwise gives spending insights, not financial advice.', 'Main kharche, budget aur goals mein madad kar sakta hoon — investment, tax ya loan advice nahi.') };
+  }
+
+  if (!totalCount && !/(goal|budget|recurring|afford)/.test(t)) {
+    return { intent: 'empty', chart: null, text: L('You haven’t logged any expenses yet, so there’s nothing to analyse. Tap **+** to add your first one — I can answer as soon as there’s data.', 'Abhi tak koi kharcha log nahi hua. **+** dabake pehla kharcha add karo.') };
+  }
+
+  // ---- affordability
+  if (/(afford|le sakt|kharid sakt|khareed sakt|can i buy|should i buy)/.test(t)) {
+    const amt = findAmounts(t.replace(/₹/g, ' rs '))[0]?.value ?? findAmounts(t)[0]?.value;
+    if (!amt) return { intent: 'afford', chart: null, text: L('How much does it cost? Try: “Can I afford a ₹15,000 phone next month?”', 'Kitne ka hai? Jaise: “Kya main agle mahine ₹15,000 ka phone le sakti hoon?”') };
+    const r = await tools.check_affordability(userId, { amount: amt });
+    const chart: Chart = { type: 'bar', title: `${r.month} · expected`, data: [{ label: 'Income', value: r.expected_income_inr }, { label: 'Spending', value: r.forecast_spend_inr }, { label: 'Goals', value: r.goal_contributions_needed_inr }, { label: 'Spare', value: Math.max(0, r.headroom_inr) }] };
+    if (!r.expected_income_inr) {
+      return { intent: 'afford', chart: null, text: L(`I don’t know your income yet, so I can’t say for sure. Your spending in ${r.month} is forecast at about ${b(inr(r.forecast_spend_inr))} (up to ${b(inr(r.forecast_spend_high_inr))}). Add your monthly income in **Settings → Profile** and ask again.`, `Aapki income pata nahi hai. ${r.month} ka anumaanit kharcha ${b(inr(r.forecast_spend_inr))} hai. Settings mein income add karo.`) };
+    }
+    const base = L(
+      `in ${r.month} you’re expected to earn about ${b(inr(r.expected_income_inr))}, spend about ${b(inr(r.forecast_spend_inr))} (up to ${b(inr(r.forecast_spend_high_inr))} in a pricier month) and need ${b(inr(r.goal_contributions_needed_inr))} for your goals`,
+      `${r.month} mein income lagbhag ${b(inr(r.expected_income_inr))}, kharcha ${b(inr(r.forecast_spend_inr))} (max ${b(inr(r.forecast_spend_high_inr))}) aur goals ke liye ${b(inr(r.goal_contributions_needed_inr))}`,
+    );
+    let text: string;
+    if (r.verdict === 'yes') text = L(`${b('Yes')} — ${base}. That leaves about ${b(inr(r.headroom_inr))} spare, enough for ${b(inr(amt))} even in a pricier month.`, `${b('Haan')} — ${base}. Lagbhag ${b(inr(r.headroom_inr))} bachte hain, ${b(inr(amt))} aaram se ho jayega.`);
+    else if (r.verdict === 'tight') text = L(`${b('It’s tight')} — ${base}. A normal month leaves about ${b(inr(r.headroom_inr))} spare, so ${b(inr(amt))} fits only if spending stays on forecast. Waiting a week on your cool-off list could help.`, `${b('Thoda tight hai')} — ${base}. Normal mahine mein ${b(inr(r.headroom_inr))} bachte hain, toh ${b(inr(amt))} tabhi fit hoga jab kharcha forecast par rahe.`);
+    else if (r.headroom_inr > 0) text = L(`${b('Not comfortably')} — ${base}. That leaves only about ${b(inr(r.headroom_inr))} spare, less than the ${b(inr(amt))} it costs. You could save towards it over ${Math.ceil(amt / Math.max(1, r.headroom_inr))} months instead.`, `${b('Abhi mushkil hai')} — ${base}. Sirf ${b(inr(r.headroom_inr))} bachte hain, jo ${b(inr(amt))} se kam hai.`);
+    else text = L(`${b('Not right now')} — ${base}. Together those already use up your expected income (about ${b(inr(-r.headroom_inr))} short), so ${b(inr(amt))} would have to come out of savings.`, `${b('Abhi nahi')} — ${base}. Ye sab milke income se ${b(inr(-r.headroom_inr))} zyada hai, toh ${b(inr(amt))} savings se jayega.`);
+    return { intent: 'afford', chart, text };
+  }
+
+  // ---- what-if cut
+  if (/(cut|half|halve|aadha|kam kar|reduce|stop|skip)/.test(t) && /(save|bach|unnecessary|faltu|delivery|swiggy|zomato|shopping|spend|kharch|entertainment|food|%|subscription|\bon\b)/.test(t)) {
+    const pctM = t.match(/(\d{1,3})\s*(%|percent)/);
+    const pct = pctM ? Number(pctM[1]) : /(stop|skip|completely|entirely|band)/.test(t) ? 100 : /(third)/.test(t) ? 33 : /(quarter)/.test(t) ? 25 : 50;
+    let target = 'unnecessary';
+    if (/delivery|swiggy|zomato/.test(t)) target = 'food delivery';
+    else if (/neutral/.test(t)) target = 'neutral';
+    else if (!/(unnecessary|faltu)/.test(t)) {
+      const c = await findCategory(userId, t);
+      if (c) target = c.name;
+    }
     const r = await tools.simulate_cut(userId, { target, pct });
+    if (!r.current_weekly_inr) return { intent: 'cut', chart: null, text: L(`You haven’t spent anything on ${r.target} in the last 4 weeks, so there’s nothing to cut there.`, `Pichle 4 hafton mein ${r.target} par kuch kharch nahi hua.`) };
     return {
       intent: 'cut',
       chart: chartFrom('simulate_cut', r),
       text: L(
-        `You spend about ${b(inr(r.current_weekly_inr))} a week on ${r.target}. Cutting it by ${b(pct + '%')} saves ${b(inr(r.saves_per_week_inr))} a week — ${b(inr(r.saves_per_month_inr))} a month, or ${b(inr(r.saves_per_year_inr))} a year.`,
-        `Aap hafte mein lagbhag ${b(inr(r.current_weekly_inr))} ${r.target} par kharch karte ho. Ise ${b(pct + '%')} kam karo toh ${b(inr(r.saves_per_week_inr))}/hafta — ${b(inr(r.saves_per_month_inr))}/mahina, yaani ${b(inr(r.saves_per_year_inr))} saal mein bachenge.`,
+        `Over the last 4 weeks you spent about ${b(inr(r.current_weekly_inr))} a week on ${r.target}. Cutting that by ${b(pct + '%')} would save about ${b(inr(r.saves_per_week_inr))} a week — ${b(inr(r.saves_per_month_inr))} a month, or ${b(inr(r.saves_per_year_inr))} a year.`,
+        `Pichle 4 hafton mein aap hafte ka lagbhag ${b(inr(r.current_weekly_inr))} ${r.target} par kharch kar rahe ho. ${b(pct + '%')} kam karo toh ${b(inr(r.saves_per_week_inr))}/hafta — ${b(inr(r.saves_per_month_inr))}/mahina, yaani ${b(inr(r.saves_per_year_inr))} saal mein.`,
       ),
     };
   }
 
-  // food delivery
-  if (/(delivery|swiggy|zomato)/.test(t)) {
-    const period = detectPeriod(t, 'this_week');
-    const r = await tools.get_spend(userId, { period, search: 'food_delivery' });
-    return {
-      intent: 'delivery',
-      chart: null,
-      text: r.count
-        ? L(`You spent ${b(inr(r.total_inr))} on food delivery ${r.period} across ${b(r.count)} orders.`, `${r.period} aapne food delivery par ${b(inr(r.total_inr))} kharch kiye — ${b(r.count)} orders.`) +
-          (r.count >= 3 ? L(' The "No Swiggy Week" challenge could help.', ' "No Swiggy Week" challenge try karo!') : '')
-        : L(`No food-delivery orders ${r.period}. 👏`, `${r.period} koi food delivery nahi! 👏`),
-    };
-  }
-
-  // unnecessary share
-  if (/(unnecessary|faltu|bekaar|avoidable|regret)/.test(t)) {
-    const period = detectPeriod(t);
-    const u = await tools.get_spend(userId, { period, necessity: 'unnecessary' });
-    const all = await tools.get_spend(userId, { period });
-    const share = all.total_inr ? Math.round((u.total_inr / all.total_inr) * 100) : 0;
-    const br = await tools.get_breakdown(userId, { period, by: 'necessity' });
-    return {
-      intent: 'unnecessary',
-      chart: chartFrom('get_breakdown', br),
-      text: L(
-        `${b(inr(u.total_inr))} of your ${b(inr(all.total_inr))} spend ${u.period} was tagged Unnecessary — that's ${b(share + '%')} (${u.count} expenses).`,
-        `${u.period} ke ${b(inr(all.total_inr))} mein se ${b(inr(u.total_inr))} Unnecessary tha — yaani ${b(share + '%')} (${u.count} kharche).`,
-      ),
-    };
-  }
-
-  // goals
-  if (/(goal|on track|target|jar|bachat)/.test(t)) {
+  // ---- goals
+  if (/(goal|on track|jar|saving for|target)/.test(t) && !/(budget)/.test(t)) {
     const r = await tools.get_goals(userId);
-    const act = r.goals.filter((g: any) => g.status === 'active');
-    if (!act.length) return { intent: 'goals', chart: null, text: L('You have no active savings goals. Add one in Goals — like "Goa trip ₹25,000 by March".', 'Abhi koi active goal nahi hai. Goals mein ek banao — jaise "Goa trip ₹25,000 March tak".') };
-    const lines = act.slice(0, 3).map((g: any) =>
-      L(
-        `${g.name}: ${b(inr(g.saved_inr))} of ${b(inr(g.target_inr))} (${g.pct}%)` + (g.needed_per_week_inr ? ` — need ${b(inr(g.needed_per_week_inr))}/week to hit it by ${g.deadline.split('-').reverse().join('/')}` : ''),
-        `${g.name}: ${b(inr(g.saved_inr))} / ${b(inr(g.target_inr))} (${g.pct}%)` + (g.needed_per_week_inr ? ` — ${g.deadline.split('-').reverse().join('/')} tak ${b(inr(g.needed_per_week_inr))}/hafta chahiye` : ''),
-      ),
-    );
+    let act = r.goals.filter((g: any) => g.status === 'active');
+    if (!act.length) {
+      const done = r.goals.filter((g: any) => g.status === 'completed');
+      return { intent: 'goals', chart: null, text: done.length ? L(`All your goals are complete 🎉 (${done.map((g: any) => g.name).join(', ')}). Add a new one in **Goals & budgets**.`, `Saare goals poore ho gaye 🎉. Naya goal banao.`) : L('You don’t have any savings goals yet. Add one in **Goals & budgets** — like “Goa trip ₹25,000 by March”.', 'Abhi koi goal nahi hai. Goals mein ek banao — jaise “Goa trip ₹25,000 March tak”.') };
+    }
+    const named = act.filter((g: any) => t.includes(String(g.name).toLowerCase()) || String(g.name).toLowerCase().split(/\s+/).some((w: string) => w.length > 3 && new RegExp(`\\b${esc(w)}\\b`).test(t)));
+    if (named.length) act = named;
     const ws = await q<any>(`select achieved from weekly_savings where user_id=$1 and closed order by week_start desc limit 4`, [userId]);
     const hits = ws.filter((w: any) => w.achieved).length;
+    const lines = act.slice(0, 3).map((g: any) => {
+      const left = Math.max(0, g.target_inr - g.saved_inr);
+      const dl = g.deadline ? g.deadline.split('-').reverse().join('/') : null;
+      if (left <= 0) return L(`${b(g.name)}: fully saved — ${b(inr(g.saved_inr))} 🎉`, `${b(g.name)}: poora ho gaya 🎉`);
+      return L(
+        `${b(g.name)}: ${b(inr(g.saved_inr))} of ${b(inr(g.target_inr))} saved (${g.pct}%), ${b(inr(left))} to go` + (g.needed_per_week_inr && dl ? ` — about ${b(inr(g.needed_per_week_inr))} a week gets you there by ${dl}.` : '.'),
+        `${b(g.name)}: ${b(inr(g.target_inr))} mein se ${b(inr(g.saved_inr))} (${g.pct}%), ${b(inr(left))} baaki` + (g.needed_per_week_inr && dl ? ` — ${dl} tak ${b(inr(g.needed_per_week_inr))}/hafta chahiye.` : '.'),
+      );
+    });
     return {
       intent: 'goals',
-      chart: { type: 'bar', title: '% saved', data: act.slice(0, 5).map((g: any) => ({ label: g.name, value: g.pct })) },
-      text: lines.join('\n') + (ws.length ? L(`\nYou hit your weekly savings target in ${b(hits)} of the last ${ws.length} weeks.`, `\nPichle ${ws.length} hafton mein se ${b(hits)} mein weekly target hit hua.`) : ''),
+      chart: act.length > 1 ? { type: 'bar', title: '% of goal saved', data: act.slice(0, 5).map((g: any) => ({ label: g.name, value: g.pct })) } : null,
+      text: lines.join('\n') + (ws.length ? L(`\nYou hit your weekly savings target in ${b(hits)} of the last ${ws.length} week${ws.length === 1 ? '' : 's'}.`, `\nPichle ${ws.length} hafton mein se ${b(hits)} mein weekly target hit hua.`) : ''),
     };
   }
 
-  // budgets
-  if (/(budget|limit|cross)/.test(t)) {
+  // ---- budgets
+  if (/(budget|limit|overspen|cross)/.test(t)) {
     const r = await tools.get_budget_status(userId, {});
-    if (!r.items.length) return { intent: 'budget', chart: null, text: L('You have no budgets this month. Set some in Goals → Budgets, or tap "Suggest budgets".', 'Is mahine koi budget nahi hai. Goals → Budgets mein set karo.') };
-    const sorted = [...r.items].sort((a: any, b2: any) => b2.pct_used - a.pct_used);
-    const top = sorted[0];
+    if (!r.items.length) return { intent: 'budget', chart: null, text: L('You haven’t set any budgets for this month. Open **Goals & budgets** and tap **Suggest budgets** to get started.', 'Is mahine koi budget nahi hai. Goals & budgets mein set karo.') };
+    const c = await findCategory(userId, t);
+    const one = c ? r.items.find((i: any) => i.category === c.name) : null;
+    if (one) {
+      return {
+        intent: 'budget',
+        chart: null,
+        text: L(
+          `${b(one.category)}: ${b(inr(one.spent_inr))} of ${b(inr(one.limit_inr))} used (${b(one.pct_used + '%')}), ` + (one.remaining_inr >= 0 ? `${b(inr(one.remaining_inr))} left for ${r.month}.` : `${b(inr(-one.remaining_inr))} over.`) + (one.on_pace_to_cross_on ? ` At this pace you’ll cross it around ${b(ddmm(one.on_pace_to_cross_on))}.` : ''),
+          `${b(one.category)}: ${b(inr(one.limit_inr))} mein se ${b(inr(one.spent_inr))} (${b(one.pct_used + '%')}).`,
+        ),
+      };
+    }
+    const sorted = [...r.items].sort((a: any, z: any) => z.pct_used - a.pct_used);
     const over = sorted.filter((i: any) => i.pct_used >= 100);
-    return {
-      intent: 'budget',
-      chart: chartFrom('get_budget_status', { items: sorted }),
-      text:
-        L(
-          `${b(top.category)} is closest: ${b(inr(top.spent_inr))} of ${b(inr(top.limit_inr))} used (${b(top.pct_used + '%')}).`,
-          `${b(top.category)} sabse kareeb hai: ${b(inr(top.limit_inr))} mein se ${b(inr(top.spent_inr))} use ho gaye (${b(top.pct_used + '%')}).`,
-        ) +
-        (top.on_pace_to_cross_on ? L(` At this pace it crosses on the ${b(Number(top.on_pace_to_cross_on.slice(8, 10)))}th.`, ` Isi speed se ${b(Number(top.on_pace_to_cross_on.slice(8, 10)))} tarikh ko cross hoga.`) : '') +
-        (over.length > 1 ? L(` ${over.length} budgets are already over.`, ` ${over.length} budgets pehle hi cross ho chuke hain.`) : ''),
-    };
+    const under = sorted.filter((i: any) => i.pct_used < 100);
+    const top = under[0];
+    let text = '';
+    if (over.length) text += L(`Already over: ${over.map((i: any) => `${b(i.category)} (${inr(i.spent_inr)} of ${inr(i.limit_inr)})`).join(', ')}. `, `Pehle se cross: ${over.map((i: any) => b(i.category)).join(', ')}. `);
+    if (top) text += L(`Closest to crossing: ${b(top.category)} — ${b(inr(top.spent_inr))} of ${b(inr(top.limit_inr))} used (${b(top.pct_used + '%')}), ${b(inr(top.remaining_inr))} left.`, `Sabse kareeb: ${b(top.category)} — ${b(inr(top.limit_inr))} mein se ${b(inr(top.spent_inr))} (${b(top.pct_used + '%')}).`) + (top.on_pace_to_cross_on ? L(` At this pace it crosses around ${b(ddmm(top.on_pace_to_cross_on))}.`, ` Isi speed se ${b(ddmm(top.on_pace_to_cross_on))} ko cross hoga.`) : '');
+    else text += L('Every budget is already used up.', 'Saare budget khatam.');
+    return { intent: 'budget', chart: chartFrom('get_budget_status', { items: sorted }), text };
   }
 
-  // compare
-  if (/(compare|vs|versus|last month se|pichle mahine se|difference)/.test(t) && !/(upi|cash)/.test(t)) {
-    const r = await tools.compare_periods(userId, { period_a: 'this_month', period_b: 'last_month' });
+  // ---- compare periods
+  if (/(compare|comparison| vs |versus|compared|than last|last month se|pichle mahine se|difference|change from)/.test(t) && !/(upi|cash|card)/.test(t)) {
+    const months = [...t.matchAll(/\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t|tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b(?:\s+(20\d{2}))?/g)].map((m) => detectPeriod(m[0], today)).filter(Boolean) as string[];
+    let pa = 'this_month', pb = 'last_month';
+    if (months.length >= 2) [pa, pb] = months[0] > months[1] ? [months[0], months[1]] : [months[1], months[0]];
+    else if (/week|hafte/.test(t)) [pa, pb] = ['this_week', 'last_week'];
+    else if (months.length === 1) [pa, pb] = [months[0], addMonths(months[0] + '-01', -1).slice(0, 7)];
+    const r = await tools.compare_periods(userId, { period_a: pa, period_b: pb });
     const up = r.change_vs_same_days_inr > 0;
-    const mover = r.biggest_category_changes[0];
-    return {
-      intent: 'compare',
-      chart: chartFrom('compare_periods', r),
-      text:
-        L(
-          `This month so far: ${b(inr(r.a.total_inr))}. By the same day last month you'd spent ${b(inr(r.b.same_days_total_inr))} — ${up ? 'up' : 'down'} ${b(inr(Math.abs(r.change_vs_same_days_inr)))}${r.change_vs_same_days_pct != null ? ` (${b(Math.abs(r.change_vs_same_days_pct) + '%')})` : ''}. Last month's full total was ${b(inr(r.b.total_inr))}.`,
-          `Is mahine ab tak: ${b(inr(r.a.total_inr))}. Pichle mahine isi din tak ${b(inr(r.b.same_days_total_inr))} the — ${up ? 'zyada' : 'kam'} ${b(inr(Math.abs(r.change_vs_same_days_inr)))}${r.change_vs_same_days_pct != null ? ` (${b(Math.abs(r.change_vs_same_days_pct) + '%')})` : ''}. Pichle mahine ka total ${b(inr(r.b.total_inr))} tha.`,
-        ) +
-        (mover ? L(` Biggest change: ${mover.category} (${mover.change_inr >= 0 ? '+' : '−'}${inr(Math.abs(mover.change_inr))}).`, ` Sabse bada badlav: ${mover.category} (${mover.change_inr >= 0 ? '+' : '−'}${inr(Math.abs(mover.change_inr))}).`) : ''),
-    };
+    const partial = r.b.same_days_total_inr !== r.b.total_inr;
+    const mover = r.biggest_category_changes.find((x: any) => x.change_inr !== 0);
+    const delta = `${up ? L('up', 'zyada') : L('down', 'kam')} ${b(inr(Math.abs(r.change_vs_same_days_inr)))}${r.change_vs_same_days_pct != null ? ` (${b(Math.abs(r.change_vs_same_days_pct) + '%')})` : ''}`;
+    if (!r.b.total_inr) {
+      return { intent: 'compare', chart: null, text: L(`${cap1(when(r.a.label))} you’ve spent ${b(inr(r.a.total_inr))}. There’s nothing logged ${when(r.b.label)}, so there’s nothing to compare with yet.`, `${cap1(r.a.label)} ${b(inr(r.a.total_inr))}. ${cap1(r.b.label)} ka koi data nahi hai.`) };
+    }
+    const text = partial
+      ? L(`${cap1(r.a.label)} so far: ${b(inr(r.a.total_inr))}. By the same point ${r.b.label === 'last week' ? 'last week' : `in ${r.b.label}`} you’d spent ${b(inr(r.b.same_days_total_inr))} — ${delta}. ${cap1(r.b.label)}’s full total was ${b(inr(r.b.total_inr))}.`, `${cap1(r.a.label)} ab tak: ${b(inr(r.a.total_inr))}. ${r.b.label} mein isi din tak ${b(inr(r.b.same_days_total_inr))} the — ${delta}.`)
+      : L(`${cap1(r.a.label)}: ${b(inr(r.a.total_inr))} vs ${r.b.label}: ${b(inr(r.b.total_inr))} — ${delta}.`, `${cap1(r.a.label)}: ${b(inr(r.a.total_inr))}, ${r.b.label}: ${b(inr(r.b.total_inr))} — ${delta}.`);
+    const moverText = mover ? L(` Biggest change: ${mover.category} (${mover.change_inr >= 0 ? '+' : '−'}${inr(Math.abs(mover.change_inr))}).`, ` Sabse bada badlav: ${mover.category} (${mover.change_inr >= 0 ? '+' : '−'}${inr(Math.abs(mover.change_inr))}).`) : '';
+    return { intent: 'compare', chart: chartFrom('compare_periods', r), text: text + moverText };
   }
 
-  // forecast
-  if (/(next month|predict|forecast|agle mahine|probably spend|will i spend)/.test(t)) {
+  // ---- forecast
+  if (/(next month|predict|forecast|agle mahine|probably spend|will i spend|expect to spend|going to spend)/.test(t)) {
     const r = await tools.get_forecast(userId, {});
     const d = r.drivers[0];
     return {
       intent: 'forecast',
       chart: chartFrom('get_forecast', r),
       text:
-        L(
-          `For ${r.month} I expect about ${b(inr(r.predicted_total_inr))}, likely between ${b(inr(r.likely_low_inr))} and ${b(inr(r.likely_high_inr))}.`,
-          `${r.month} mein lagbhag ${b(inr(r.predicted_total_inr))} kharch hone ka anuman hai — ${b(inr(r.likely_low_inr))} se ${b(inr(r.likely_high_inr))} ke beech.`,
-        ) +
-        (d ? L(` Biggest driver: ${d.category} (${d.delta >= 0 ? '+' : '−'}${inr(Math.abs(d.delta))}, ${d.reason}).`, ` Sabse bada factor: ${d.category} (${d.delta >= 0 ? '+' : '−'}${inr(Math.abs(d.delta))}).`) : '') +
+        (r.method === 'cold_start'
+          ? L(`You haven’t tracked a full month yet, so this is a starter estimate: about ${b(inr(r.predicted_total_inr))} for ${r.month} (between ${b(inr(r.likely_low_inr))} and ${b(inr(r.likely_high_inr))}), based on typical spending for people like you plus any recurring payments. It becomes personal after your first full month of logging.`, `Abhi ek poora mahina track nahi hua, toh ye shuruaati anumaan hai: ${r.month} mein lagbhag ${b(inr(r.predicted_total_inr))}.`)
+          : L(`For ${r.month} I expect you’ll spend about ${b(inr(r.predicted_total_inr))}, most likely between ${b(inr(r.likely_low_inr))} and ${b(inr(r.likely_high_inr))}. This is based on your last few months, your recurring payments and festivals coming up.`, `${r.month} mein lagbhag ${b(inr(r.predicted_total_inr))} kharch hone ka anumaan hai — ${b(inr(r.likely_low_inr))} se ${b(inr(r.likely_high_inr))} ke beech.`)) +
+        (d ? L(` Biggest driver: ${d.category} (${d.delta >= 0 ? '+' : '−'}${inr(Math.abs(d.delta))}${d.reason ? `, ${d.reason}` : ''}).`, ` Sabse bada factor: ${d.category} (${d.delta >= 0 ? '+' : '−'}${inr(Math.abs(d.delta))}).`) : '') +
         (r.festivals.length ? L(` Heads-up: ${r.festivals.join(', ')}.`, ` Dhyaan dein: ${r.festivals.join(', ')}.`) : ''),
     };
   }
 
-  // payment modes
-  if (/(upi|cash|card|payment mode|mode)/.test(t)) {
-    const period = detectPeriod(t);
-    const r = await tools.get_breakdown(userId, { period, by: 'payment_mode' });
-    const get = (l: string) => r.items.find((i: any) => i.label === l);
-    const upi = get('UPI');
-    const cash = get('Cash');
-    return {
-      intent: 'modes',
-      chart: chartFrom('get_breakdown', r),
-      text: L(
-        `${r.period}: UPI ${b(inr(upi?.value_inr ?? 0))} (${upi?.share_pct ?? 0}%) vs cash ${b(inr(cash?.value_inr ?? 0))} (${cash?.share_pct ?? 0}%), out of ${b(inr(r.total_inr))} total.`,
-        `${r.period}: UPI ${b(inr(upi?.value_inr ?? 0))} (${upi?.share_pct ?? 0}%) aur cash ${b(inr(cash?.value_inr ?? 0))} (${cash?.share_pct ?? 0}%), total ${b(inr(r.total_inr))} mein se.`,
-      ),
-    };
+  // ---- income & savings
+  if (/(how much (did|have) i (save|saved)|did i save|savings (this|last)|money left|left over|leftover|bach(a|e|i)( hai| hua)?\b|income|earn|salary)/.test(t) && !/afford/.test(t)) {
+    const r = periodRange(P('this_month'));
+    const inc = await incomeTotal(userId, r.from, r.to);
+    const spent = await tools.get_spend(userId, { period: P('this_month') });
+    if (inc > 0) {
+      const left = Math.round(inc - spent.total_inr);
+      return { intent: 'savings', chart: { type: 'bar', title: cap1(r.label), data: [{ label: 'Income', value: Math.round(inc) }, { label: 'Spent', value: spent.total_inr }, { label: left >= 0 ? 'Left' : 'Over', value: Math.abs(left) }] }, text: L(`${cap1(when(r.label))} you received ${b(inr(inc))} and spent ${b(inr(spent.total_inr))}, so ` + (left >= 0 ? `${b(inr(left))} is left (${b(Math.round((left / inc) * 100) + '%')} of income).` : `you spent ${b(inr(-left))} more than you earned.`), `${cap1(r.label)}: income ${b(inr(inc))}, kharcha ${b(inr(spent.total_inr))} — ` + (left >= 0 ? `${b(inr(left))} bache.` : `${b(inr(-left))} zyada kharch hua.`)) };
+    }
+    const [p] = await q<any>(`select monthly_income from profiles where id=$1`, [userId]);
+    if (p?.monthly_income && /month/.test(r.label + (asked ?? 'this_month'))) {
+      const left = Math.round(p.monthly_income - spent.total_inr);
+      return { intent: 'savings', chart: null, text: L(`You haven’t logged income ${when(r.label)}. Going by the monthly income in your profile (about ${b(inr(p.monthly_income))}) and the ${b(inr(spent.total_inr))} you’ve spent, about ${b(inr(Math.max(0, left)))} would be left${left < 0 ? ` — you’re ${b(inr(-left))} over` : ''}.`, `Income log nahi hui. Profile ki income (${b(inr(p.monthly_income))}) ke hisaab se lagbhag ${b(inr(Math.max(0, left)))} bachega.`) };
+    }
+    return { intent: 'savings', chart: null, text: L(`You’ve spent ${b(inr(spent.total_inr))} ${when(r.label)}, but I don’t have your income, so I can’t work out savings. Add your income in **Settings → Profile**.`, `${r.label} ${b(inr(spent.total_inr))} kharch hua, par income pata nahi hai.`) };
   }
 
-  // recurring
-  if (/(recurring|subscription|emi|sip|rent|har mahine)/.test(t)) {
+  // ---- payment modes
+  if (/(upi|cash|card|payment mode|payment method|paid by|pay by|how did i pay|netbanking|gpay|phonepe|paytm)/.test(t)) {
+    const r = await tools.get_breakdown(userId, { period: P('this_month'), by: 'payment_mode' });
+    if (!r.items.length) return { intent: 'modes', chart: null, text: L(`No spending logged ${when(r.period)}.`, `${r.period} koi kharcha nahi.`) };
+    const parts = r.items.map((i: any) => `${i.label} ${b(inr(i.value_inr))} (${i.share_pct}%)`);
+    return { intent: 'modes', chart: chartFrom('get_breakdown', r), text: L(`${cap1(when(r.period))} you paid ${b(inr(r.total_inr))} in total: ${parts.join(', ')}.`, `${cap1(r.period)} kul ${b(inr(r.total_inr))}: ${parts.join(', ')}.`) };
+  }
+
+  // ---- recurring
+  if (/(recurring|subscription|emi|\bsips?\b|har mahine|every month|monthly payments|autopay|fixed costs?)/.test(t)) {
     const r = await tools.get_recurring(userId);
-    if (!r.rules.length) return { intent: 'recurring', chart: null, text: L('No recurring payments set up yet. Add rent, SIPs or subscriptions in Transactions → Recurring.', 'Abhi koi recurring payment nahi hai.') };
+    if (!r.rules.length) return { intent: 'recurring', chart: null, text: L('You don’t have any recurring payments set up yet. Add rent, SIPs or subscriptions in **Transactions → Recurring** and they’ll be logged automatically.', 'Abhi koi recurring payment nahi hai.') };
     return {
       intent: 'recurring',
-      chart: { type: 'bar', title: 'Recurring (₹)', data: r.rules.slice(0, 6).map((x: any) => ({ label: x.name, value: x.amount_inr })) },
-      text:
-        L(`You have ${b(r.rules.length)} recurring payments totalling about ${b(inr(r.monthly_total_inr))} a month:`, `Aapke ${b(r.rules.length)} recurring payments hain, lagbhag ${b(inr(r.monthly_total_inr))}/mahina:`) +
-        '\n' +
-        r.rules.slice(0, 6).map((x: any) => `• ${x.name} — ${b(inr(x.amount_inr))} ${x.frequency}`).join('\n'),
+      chart: { type: 'bar', title: 'Recurring payments', data: r.rules.slice(0, 6).map((x: any) => ({ label: x.name, value: x.amount_inr })) },
+      text: L(`You have ${b(r.rules.length)} recurring payment${r.rules.length === 1 ? '' : 's'}, about ${b(inr(r.monthly_total_inr))} a month in total:`, `Aapke ${b(r.rules.length)} recurring payments hain, lagbhag ${b(inr(r.monthly_total_inr))}/mahina:`) + '\n' + r.rules.slice(0, 8).map((x: any) => `• ${x.name} — ${b(inr(x.amount_inr))} ${x.frequency}`).join('\n'),
     };
   }
 
-  // tips
-  if (/(tip|save more|bachau|bachaun|advice|suggest|kaise bach)/.test(t)) {
+  // ---- tips
+  if (/(tip|tips|save more|bachau|bachaun|advice|suggest|kaise bach|how (can|do) i save|ideas)/.test(t)) {
     const br = await tools.get_breakdown(userId, { period: 'last_30_days', by: 'category' });
     const del = await tools.get_spend(userId, { period: 'last_30_days', search: 'food_delivery' });
     const un = await tools.simulate_cut(userId, { target: 'unnecessary', pct: 50 });
     const [topU] = await q<any>(
       `select c.name, sum(e.amount_inr) s from expenses e join categories c on c.id=e.category_id where e.user_id=$1 and e.spent_on >= $2 and e.necessity='unnecessary' group by c.name order by s desc limit 1`,
-      [userId, addDays(todayIST(), -29)],
+      [userId, addDays(today, -29)],
     );
     const tips = [
-      topU ? L(`Cap ${b(topU.name)} — ${b(inr(topU.s))} of it was unnecessary in the last 30 days.`, `${b(topU.name)} par cap lagao — 30 din mein ${b(inr(topU.s))} unnecessary tha.`) : null,
-      del.count >= 3 ? L(`Swap 2 of your ~${Math.round(del.count / 4.3)} weekly delivery orders for home food — that's about ${b(inr(Math.round((del.total_inr / del.count) * 2)))} a week.`, `Hafte ke 2 delivery orders ghar ke khane se badlo — lagbhag ${b(inr(Math.round((del.total_inr / del.count) * 2)))}/hafta.`) : null,
-      L(`Halving Unnecessary spend saves ${b(inr(un.saves_per_week_inr))} a week (${b(inr(un.saves_per_year_inr))} a year).`, `Unnecessary kharcha aadha karo toh ${b(inr(un.saves_per_week_inr))}/hafta (${b(inr(un.saves_per_year_inr))}/saal) bachega.`),
-      L('Park any want over ₹1,000 on the 24-hour cool-off list before buying.', '₹1,000 se upar ki koi bhi cheez pehle 24 ghante cool-off list par rakho.'),
-      br.items[0] ? L(`${br.items[0].label} is your biggest category (${b(br.items[0].share_pct + '%')}) — set a budget if you haven't.`, `${br.items[0].label} sabse badi category hai (${b(br.items[0].share_pct + '%')}).`) : null,
+      topU ? L(`Watch ${b(topU.name)} — ${b(inr(topU.s))} of it was marked Unnecessary in the last 30 days.`, `${b(topU.name)} par dhyaan do — 30 din mein ${b(inr(topU.s))} unnecessary tha.`) : null,
+      del.count >= 3 ? L(`Swap 2 food-delivery orders a week for home food — about ${b(inr(Math.round((del.total_inr / del.count) * 2)))} saved each week.`, `Hafte ke 2 delivery orders ghar ke khane se badlo — lagbhag ${b(inr(Math.round((del.total_inr / del.count) * 2)))}/hafta.`) : null,
+      un.saves_per_week_inr > 0 ? L(`Halving Unnecessary spend saves about ${b(inr(un.saves_per_week_inr))} a week (${b(inr(un.saves_per_year_inr))} a year).`, `Unnecessary kharcha aadha karo toh ${b(inr(un.saves_per_week_inr))}/hafta bachega.`) : null,
+      br.items[0] ? L(`${br.items[0].label} is your biggest category (${b(br.items[0].share_pct + '%')} of the last 30 days) — a budget there helps most.`, `${br.items[0].label} sabse badi category hai (${b(br.items[0].share_pct + '%')}).`) : null,
+      L('Before any non-essential buy over ₹1,000, wait 24 hours on the cool-off list.', '₹1,000 se upar ki cheez pehle 24 ghante cool-off list par rakho.'),
     ].filter(Boolean) as string[];
-    return { intent: 'tips', chart: null, text: L('Three ideas for this week:\n', 'Is hafte ke liye 3 tips:\n') + tips.slice(0, 3).map((x, i) => `${i + 1}. ${x}`).join('\n') };
+    return { intent: 'tips', chart: null, text: L('Three ideas based on your last 30 days:\n', 'Pichle 30 din ke hisaab se 3 tips:\n') + tips.slice(0, 3).map((x, i) => `${i + 1}. ${x}`).join('\n') };
   }
 
-  // where most
-  if (/(most|sabse zyada|sabse jyada|biggest|top|highest|kahan)/.test(t)) {
-    const period = detectPeriod(t);
-    const r = await tools.get_breakdown(userId, { period, by: 'category' });
+  // ---- biggest single expenses
+  if (/(biggest|largest|highest|most expensive|costliest|sabse bada|sabse mehenga|top \d? ?)(\s+\w+){0,2}\s+(expense|purchase|transaction|payment|kharcha|spend|item)s?\b/.test(t) || /(expensive|costliest|mehenga)/.test(t)) {
+    const r = periodRange(P('this_month'));
+    const items = await topItems(userId, r.from, r.to, {}, 5);
+    if (!items.length) return { intent: 'biggest', chart: null, text: L(`No spending logged ${when(r.label)}.`, `${r.label} koi kharcha nahi.`) };
+    return {
+      intent: 'biggest',
+      chart: { type: 'bar', title: `Biggest expenses · ${r.label}`, data: items.map((i) => ({ label: i.name, value: i.amount_inr })) },
+      text: L(`Your biggest expense ${when(r.label)} was ${b(items[0].name)} — ${b(inr(items[0].amount_inr))} on ${ddmm(items[0].spent_on)}.`, `${cap1(r.label)} sabse bada kharcha ${b(items[0].name)} — ${b(inr(items[0].amount_inr))} (${ddmm(items[0].spent_on)}).`) + (items.length > 1 ? L(` Next: ${listItems(items.slice(1, 4))}.`, ` Uske baad: ${listItems(items.slice(1, 4))}.`) : ''),
+    };
+  }
+
+  // ---- unnecessary / necessity split
+  if (/(unnecessary|faltu|bekaar|avoidable|regret|wasted|waste|necessary|neutral|needs vs wants|wants)/.test(t)) {
+    const period = P('this_month');
+    const all = await tools.get_spend(userId, { period });
+    if (!all.count) return { intent: 'unnecessary', chart: null, text: L(`No spending logged ${when(all.period)}.`, `${all.period} koi kharcha nahi.`) };
+    const u = await tools.get_spend(userId, { period, necessity: 'unnecessary' });
+    const br = await tools.get_breakdown(userId, { period, by: 'necessity' });
+    const share = Math.round((u.total_inr / all.total_inr) * 100);
+    const r = periodRange(period);
+    const top = await topItems(userId, r.from, r.to, { necessity: 'unnecessary' }, 3);
+    return {
+      intent: 'unnecessary',
+      chart: chartFrom('get_breakdown', br),
+      text:
+        L(`${cap1(when(u.period))}, ${b(inr(u.total_inr))} of your ${b(inr(all.total_inr))} was marked Unnecessary — ${b(share + '%')} across ${u.count} expense${u.count === 1 ? '' : 's'}.`, `${cap1(u.period)} ke ${b(inr(all.total_inr))} mein se ${b(inr(u.total_inr))} Unnecessary tha — ${b(share + '%')} (${u.count} kharche).`) +
+        (top.length ? L(` Biggest ones: ${listItems(top)}.`, ` Sabse bade: ${listItems(top)}.`) : ''),
+    };
+  }
+
+  // ---- food delivery
+  if (/(delivery|swiggy|zomato|ordered in|order food)/.test(t)) {
+    const period = P('this_week');
+    const r = await tools.get_spend(userId, { period, search: 'food_delivery' });
+    if (!r.count) return { intent: 'delivery', chart: null, text: L(`No food-delivery orders ${when(r.period)}. 👏`, `${cap1(r.period)} koi food delivery nahi! 👏`) };
+    return {
+      intent: 'delivery',
+      chart: null,
+      text: L(`${cap1(when(r.period))} you spent ${b(inr(r.total_inr))} on food delivery across ${b(r.count)} order${r.count === 1 ? '' : 's'} (about ${b(inr(Math.round(r.total_inr / r.count)))} each).`, `${cap1(r.period)} food delivery par ${b(inr(r.total_inr))} — ${b(r.count)} orders.`) + (r.count >= 3 && /week/.test(r.period) ? L(' The “No Swiggy Week” challenge in Rewards could help.', ' Rewards mein “No Swiggy Week” challenge try karo!') : ''),
+    };
+  }
+
+  // ---- daily average
+  if (/(average|avg|per day|a day|daily|roz|rozana)/.test(t)) {
+    const r = periodRange(P('this_month'));
+    const s = await tools.get_spend(userId, { period: P('this_month') });
+    const days = Math.round((Date.parse(r.to) - Date.parse(r.from)) / 86400000) + 1;
+    const [rec] = await q<{ s: number }>(`select coalesce(sum(amount_inr),0) s from expenses where user_id=$1 and is_recurring and spent_on between $2 and $3`, [userId, r.from, r.to]);
+    const flexible = Math.round((s.total_inr - rec.s) / days);
+    return { intent: 'average', chart: null, text: L(`${cap1(when(r.label))} you spent ${b(inr(s.total_inr))} over ${days} day${days === 1 ? '' : 's'} — about ${b(inr(Math.round(s.total_inr / days)))} a day.` + (rec.s > 0 ? ` Leaving out fixed payments like rent and subscriptions (${inr(rec.s)}), it’s about ${b(inr(flexible))} a day.` : ''), `${cap1(r.label)} ${days} din mein ${b(inr(s.total_inr))} — roz ka lagbhag ${b(inr(Math.round(s.total_inr / days)))}.`) };
+  }
+
+  // ---- a category, or a shop / item
+  const cat = await findCategory(userId, t);
+  const merchant = cat ? null : await findMerchant(userId, raw);
+  const howMany = /(how many|kitni baar|kitne baar|number of|times)/.test(t);
+  if (cat || merchant) {
+    const period = P('this_month');
+    const r = periodRange(period);
+    const s = await tools.get_spend(userId, cat ? { period, category: cat.name } : { period, search: merchant });
+    const label = cat ? `${cat.emoji} ${b(cat.name)}` : b(cap1(merchant!));
+    if (!s.count) {
+      const [ever] = await q<any>(cat ? `select max(spent_on) d from expenses where user_id=$1 and category_id=$2` : `select max(spent_on) d from expenses where user_id=$1 and name ~* $2`, [userId, cat ? cat.id : '\\m' + esc(merchant!)]);
+      return { intent: 'category', chart: null, text: L(`Nothing on ${label} ${when(r.label)}.` + (ever?.d ? ` The last one was on ${ever.d.split('-').reverse().join('/')}.` : ''), `${cap1(r.label)} ${label} par kuch nahi.`) };
+    }
+    const all = await tools.get_spend(userId, { period });
+    const items = await topItems(userId, r.from, r.to, cat ? { categoryId: cat.id } : { keyword: merchant! }, 3);
+    const share = sharePct(s.total_inr, all.total_inr);
+    return {
+      intent: 'category',
+      chart: null,
+      text:
+        (howMany
+          ? L(`${s.count} time${s.count === 1 ? '' : 's'} ${when(r.label)} — ${b(inr(s.total_inr))} in total on ${label}.`, `${cap1(r.label)} ${b(s.count)} baar — kul ${b(inr(s.total_inr))}.`)
+          : L(`${cap1(when(r.label))} you spent ${b(inr(s.total_inr))} on ${label} across ${b(s.count)} expense${s.count === 1 ? '' : 's'} — ${b(share)} of everything you spent.`, `${cap1(r.label)} ${label} par ${b(inr(s.total_inr))} gaye (${b(s.count)} kharche) — kul ka ${b(share)}.`)) +
+        (items.length > 1 || cat ? L(` Biggest: ${listItems(items)}.`, ` Sabse bade: ${listItems(items)}.`) : ''),
+    };
+  }
+  const on = onWhat(raw);
+  if (on && /(spend|spent|kharch|how much|kitna|paid)/.test(t)) {
+    const r = periodRange(P('this_month'));
+    return { intent: 'category', chart: null, text: L(`I couldn’t find any expenses matching “${on}” ${when(r.label)}. Try the name as you logged it (for example “Swiggy” or “Petrol”), or a category like Food or Shopping.`, `“${on}” se milta koi kharcha nahi mila.`) };
+  }
+
+  // ---- where most (category breakdown)
+  if (/(most|sabse zyada|sabse jyada|biggest|top|highest|kahan|where|breakdown|categories|split)/.test(t)) {
+    const r = await tools.get_breakdown(userId, { period: P('this_month'), by: 'category' });
     const top = r.items[0];
-    if (!top) return { intent: 'most', chart: null, text: L(`No spending logged ${r.period} yet.`, `${r.period} abhi koi kharcha nahi.`) };
-    const second = r.items[1];
+    if (!top) return { intent: 'most', chart: null, text: L(`No spending logged ${when(r.period)} yet.`, `${r.period} abhi koi kharcha nahi.`) };
+    const rest = r.items.slice(1, 3);
     return {
       intent: 'most',
       chart: chartFrom('get_breakdown', r),
       text:
-        L(
-          `You spent the most on ${b(top.label)} ${r.period}: ${b(inr(top.value_inr))} — ${b(top.share_pct + '%')} of your ${b(inr(r.total_inr))}.`,
-          `${r.period} sabse zyada ${b(top.label)} par gaya: ${b(inr(top.value_inr))} — kul ${b(inr(r.total_inr))} ka ${b(top.share_pct + '%')}.`,
-        ) + (second ? L(` Next: ${second.label} (${b(inr(second.value_inr))}).`, ` Uske baad: ${second.label} (${b(inr(second.value_inr))}).`) : ''),
+        L(`${cap1(when(r.period))} you spent the most on ${top.emoji ?? ''} ${b(top.label)}: ${b(inr(top.value_inr))}, which is ${b(top.share_pct + '%')} of your ${b(inr(r.total_inr))} total.`, `${cap1(r.period)} sabse zyada ${b(top.label)} par gaya: ${b(inr(top.value_inr))} — kul ${b(inr(r.total_inr))} ka ${b(top.share_pct + '%')}.`).replace('  ', ' ') +
+        (rest.length ? L(` Next: ${rest.map((x: any) => `${x.label} (${b(inr(x.value_inr))})`).join(' and ')}.`, ` Uske baad: ${rest.map((x: any) => `${x.label} (${b(inr(x.value_inr))})`).join(', ')}.`) : ''),
     };
   }
 
-  // a category mentioned?
-  const cats = await listCategories(userId);
-  const words: Record<string, string> = { food: 'Food & Dining', khana: 'Food & Dining', grocery: 'Groceries', groceries: 'Groceries', transport: 'Transport', travel: 'Travel', shopping: 'Shopping', bills: 'Bills & Utilities', rent: 'Rent & Housing', health: 'Health & Medical', medicine: 'Health & Medical', education: 'Education', entertainment: 'Entertainment & Subscriptions', movies: 'Entertainment & Subscriptions' };
-  const hit = cats.find((c) => t.includes(c.name.toLowerCase())) || cats.find((c) => Object.entries(words).some(([w, n]) => t.includes(w) && n === c.name));
-  const period = detectPeriod(t);
-  if (hit) {
-    const r = await tools.get_spend(userId, { period, category: hit.name });
-    return { intent: 'most', chart: null, text: L(`${hit.emoji} ${b(hit.name)} ${r.period}: ${b(inr(r.total_inr))} across ${b(r.count)} expenses.`, `${hit.emoji} ${b(hit.name)} ${r.period}: ${b(inr(r.total_inr))} (${b(r.count)} kharche).`) };
+  // ---- counts and plain totals
+  if (howMany || /(spend|spent|kharch|kitna|total|how much|paid)/.test(t) || asked) {
+    const s = await tools.get_spend(userId, { period: P('this_month') });
+    if (!s.count) return { intent: 'total', chart: null, text: L(`No spending logged ${when(s.period)}.`, `${cap1(s.period)} koi kharcha nahi.`) };
+    return { intent: 'total', chart: null, text: L(`${cap1(when(s.period))} you spent ${b(inr(s.total_inr))} across ${b(s.count)} expense${s.count === 1 ? '' : 's'}.`, `${cap1(s.period)} aapne ${b(inr(s.total_inr))} kharch kiye (${b(s.count)} kharche).`) };
   }
-  if (/(spend|spent|kharch|kitna|total|how much)/.test(t)) {
-    const r = await tools.get_spend(userId, { period });
-    return { intent: 'generic', chart: null, text: L(`You've spent ${b(inr(r.total_inr))} ${r.period} across ${b(r.count)} expenses.`, `${r.period} aapne ${b(inr(r.total_inr))} kharch kiye (${b(r.count)} kharche).`) };
-  }
+
   return {
-    intent: 'generic',
+    intent: 'help',
     chart: null,
     text: L(
-      'I can answer questions about your own spending — totals, categories, budgets, goals, forecasts, what-ifs and affordability. Try one of the questions below.',
-      'Main aapke kharche, budget, goals, forecast aur "what-if" ke sawaalon ka jawab de sakta hoon. Neeche diye sawaal try karo.',
+      'I’m not sure I understood that. I can answer questions about your own spending — totals for any period, categories or shops (“How much on Uber in September?”), budgets, goals, forecasts, what-ifs and whether you can afford something. Try one of the questions below.',
+      'Samajh nahi aaya. Main aapke kharche, budget, goals, forecast aur “what-if” ke sawaalon ka jawab de sakta hoon. Neeche diye sawaal try karo.',
     ),
   };
 }
 
 export async function chatHistory(userId: string) {
-  return q(`select id, role, content, meta, created_at from chat_messages where user_id=$1 order by created_at desc limit 40`, [userId]).then((r) => r.reverse());
+  const rows = await q<any>(`select id, role, content, meta, created_at from chat_messages where user_id=$1 order by created_at desc limit 40`, [userId]);
+  return [...rows].reverse().map((r) => {
+    let meta = r.meta;
+    if (typeof meta === 'string') {
+      try { meta = JSON.parse(meta); } catch { meta = null; }
+    }
+    return { id: String(r.id), role: r.role === 'user' ? 'user' : 'assistant', content: String(r.content ?? ''), meta: meta && typeof meta === 'object' ? meta : null, created_at: r.created_at };
+  });
 }
 
-/** Pre-built question chips, chosen for this user's data. */
-export async function suggestions(userId: string) {
+// ---------------- suggested questions ----------------
+export interface ChipDef { key: string; text: string }
+
+/** Pre-built questions, chosen so every one has a real answer for this user's data. */
+export async function chipsFor(userId: string): Promise<{ chips: ChipDef[]; empty: boolean }> {
   const today = todayIST();
+  const ms = monthStart(today);
   const [c] = await q<any>(
-    `select (select count(*) from budgets where user_id=$1 and month=$2)::int budgets,
+    `select (select count(*) from expenses where user_id=$1)::int total,
+            (select count(*) from expenses where user_id=$1 and spent_on >= $2)::int month_n,
+            (select count(*) from expenses where user_id=$1 and spent_on >= $3 and spent_on < $2)::int last_month_n,
+            (select count(*) from expenses where user_id=$1 and spent_on >= $2 and necessity='unnecessary')::int unnec_month,
+            (select count(*) from expenses where user_id=$1 and spent_on >= $4 and necessity='unnecessary')::int unnec_28,
+            (select count(*) from budgets where user_id=$1 and month=$2)::int budgets,
+            (select name from goals where user_id=$1 and status='active' order by deadline nulls last, created_at limit 1) goal,
             (select count(*) from goals where user_id=$1 and status='active')::int goals,
             (select count(*) from recurring_rules where user_id=$1 and active)::int recurring,
-            (select count(*) from expenses where user_id=$1 and spent_on >= $3 and (name ilike '%swiggy%' or name ilike '%zomato%'))::int delivery,
-            (select count(*) from expenses where user_id=$1)::int total`,
-    [userId, monthStart(today), addDays(today, -13)],
+            (select count(*) from expenses where user_id=$1 and spent_on >= $5 and (${FOOD_DELIVERY.map((k) => `name ilike '%${k}%'`).join(' or ')}))::int delivery_week,
+            (select count(distinct payment_mode) from expenses where user_id=$1 and spent_on >= $2)::int modes,
+            (select coalesce(sum(amount_inr),0) from income where user_id=$1 and received_on >= $3)::float income,
+            (select monthly_income from profiles where id=$1)::float profile_income,
+            (select min(spent_on) from expenses where user_id=$1) first_day`,
+    [userId, ms, addMonths(ms, -1), addDays(today, -27), weekStart(today)],
   );
-  const chips = CHIPS.filter((_, i) => {
-    if (i === 4 && !c.budgets) return false;
-    if (i === 3 && !c.goals) return false;
-    if (i === 10 && !c.recurring) return false;
-    if (i === 1 && !c.delivery) return false;
-    if (i === 5 && dayOfMonth(today) < 3) return false;
-    return true;
-  });
-  return { chips, empty: c.total === 0 };
+  if (!c.total) return { empty: true, chips: [{ key: 'help', text: 'What can you help me with?' }] };
+  const [topCat] = c.month_n ? await q<any>(`select c.name from expenses e join categories c on c.id=e.category_id where e.user_id=$1 and e.spent_on >= $2 and not e.is_recurring group by c.name order by sum(e.amount_inr) desc limit 1`, [userId, ms]) : [];
+  const income = c.income > 0 || c.profile_income > 0;
+  const longHistory = c.first_day && c.first_day <= addDays(today, -20);
+  const affordAmt = (c.profile_income || 0) >= 60000 || c.income >= 120000 ? '₹15,000 phone' : '₹5,000 purchase';
+  const list: (ChipDef | false)[] = [
+    c.month_n > 0 ? { key: 'most', text: 'Where did I spend the most this month?' } : c.last_month_n > 0 && { key: 'most', text: 'Where did I spend the most last month?' },
+    !!topCat && { key: 'category', text: `How much did I spend on ${topCat.name} this month?` },
+    c.unnec_month > 0 && { key: 'unnecessary', text: 'How much of my spending was unnecessary this month?' },
+    c.month_n > 0 && c.last_month_n > 0 && dayOfMonth(today) >= 3 && { key: 'compare', text: 'Compare this month with last month' },
+    c.budgets > 0 && { key: 'budget', text: 'Which budget am I closest to crossing?' },
+    c.goals > 0 && { key: 'goals', text: c.goals === 1 && c.goal ? `Am I on track for my ${c.goal} goal?` : 'Am I on track for my savings goals?' },
+    c.delivery_week > 0 && { key: 'delivery', text: 'How much did I spend on food delivery this week?' },
+    c.month_n > 0 && { key: 'biggest', text: 'What were my biggest expenses this month?' },
+    longHistory && { key: 'forecast', text: 'What will I probably spend next month?' },
+    c.unnec_28 > 0 && { key: 'cut', text: 'If I cut unnecessary spending by half, how much would I save in a year?' },
+    longHistory && income && { key: 'afford', text: `Can I afford a ${affordAmt} next month?` },
+    c.modes > 1 && { key: 'modes', text: 'How did I pay this month — UPI, cash or card?' },
+    c.recurring > 0 && { key: 'recurring', text: 'What are my recurring payments?' },
+    c.month_n > 0 && { key: 'average', text: 'How much do I spend a day on average?' },
+    c.total >= 5 && { key: 'tips', text: 'Give me 3 tips to save more' },
+  ];
+  return { empty: false, chips: list.filter(Boolean) as ChipDef[] };
+}
+
+export async function suggestions(userId: string) {
+  const r = await chipsFor(userId);
+  return { chips: r.chips.map((c) => c.text), empty: r.empty };
+}
+
+const RELATED: Record<string, string[]> = {
+  most: ['category', 'compare', 'unnecessary', 'biggest'],
+  category: ['most', 'compare', 'budget', 'cut'],
+  unnecessary: ['cut', 'tips', 'most'],
+  goals: ['afford', 'tips', 'forecast'],
+  budget: ['forecast', 'most', 'tips'],
+  compare: ['most', 'forecast', 'unnecessary'],
+  forecast: ['afford', 'budget', 'recurring'],
+  cut: ['tips', 'goals', 'delivery'],
+  afford: ['goals', 'forecast', 'cut'],
+  modes: ['most', 'biggest', 'compare'],
+  recurring: ['forecast', 'most', 'cut'],
+  tips: ['cut', 'delivery', 'budget'],
+  biggest: ['unnecessary', 'most', 'tips'],
+  delivery: ['cut', 'tips', 'unnecessary'],
+  savings: ['afford', 'goals', 'most'],
+  average: ['most', 'compare', 'forecast'],
+  total: ['most', 'compare', 'biggest'],
+  help: ['most', 'compare', 'biggest'],
+  empty: ['help'],
+  advice: ['most', 'goals', 'tips'],
+};
+
+async function followupsFor(userId: string, intent: string, asked: string): Promise<string[]> {
+  const { chips } = await chipsFor(userId);
+  const prefer = RELATED[intent] || RELATED.help;
+  const out: string[] = [];
+  for (const k of [...prefer, ...chips.map((c) => c.key)]) {
+    const c = chips.find((x) => x.key === k);
+    if (c && c.text.toLowerCase() !== asked.toLowerCase() && !out.includes(c.text)) out.push(c.text);
+    if (out.length === 3) break;
+  }
+  return out;
 }
 
 export async function clearChat(userId: string) {

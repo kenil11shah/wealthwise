@@ -213,10 +213,6 @@ export const CHALLENGES = [
 
 export const REWARDS = [
   { id: 'freeze', name: 'Streak Freeze', emoji: '🧊', description: 'Protects one missed day. Hold up to 2.', cost_coins: 200, type: 'freeze', value: '1', sort: 1 },
-  { id: 'theme_ocean', name: 'Ocean theme', emoji: '🌊', description: 'Deep blue accent across the app.', cost_coins: 300, type: 'theme', value: 'ocean', sort: 2 },
-  { id: 'theme_sunset', name: 'Sunset theme', emoji: '🌇', description: 'Warm orange accent.', cost_coins: 300, type: 'theme', value: 'sunset', sort: 3 },
-  { id: 'theme_royal', name: 'Royal theme', emoji: '👑', description: 'Rich purple accent.', cost_coins: 450, type: 'theme', value: 'royal', sort: 4 },
-  { id: 'theme_gold', name: 'Diwali Gold theme', emoji: '🪔', description: 'Festive gold accent.', cost_coins: 600, type: 'theme', value: 'gold', sort: 5 },
   { id: 'frame_silver', name: 'Silver avatar frame', emoji: '🥈', description: 'A silver ring around your avatar.', cost_coins: 150, type: 'frame', value: 'silver', sort: 6 },
   { id: 'frame_gold', name: 'Gold avatar frame', emoji: '🥇', description: 'A gold ring around your avatar.', cost_coins: 400, type: 'frame', value: 'gold', sort: 7 },
   { id: 'frame_rangoli', name: 'Rangoli avatar frame', emoji: '🌸', description: 'Colourful festive frame.', cost_coins: 500, type: 'frame', value: 'rangoli', sort: 8 },

@@ -861,7 +861,7 @@ hosting, generous free tiers, and no servers to maintain.
                           weekly/monthly          
                           summaries               
 
-  PDF reports             \@react-pdf/renderer on Monthly report download
+  PDF reports             pdf-lib (in the browser) on Monthly report download
                           the server              
 
   PWA                     Web app manifest +      Installable; logs

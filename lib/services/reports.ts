@@ -42,7 +42,13 @@ export async function reportData(userId: string, monthKey: string) {
     [userId, month, to],
   );
   const [report] = await q<any>(`select * from reports where user_id=$1 and month=$2`, [userId, month]);
-  return {
+  const topExpenses = await q<any>(
+    `select e.name, e.amount_inr, e.spent_on, e.necessity, c.name as category from expenses e left join categories c on c.id=e.category_id
+     where e.user_id=$1 and e.spent_on between $2 and $3 order by e.amount_inr desc, e.spent_on desc limit 6`,
+    [userId, month, to],
+  );
+  const [pa] = await q<any>(`select accent from profiles where id=$1`, [userId]);
+  const out = {
     month,
     monthKey,
     label: fmtMonth(month),
@@ -63,20 +69,32 @@ export async function reportData(userId: string, monthKey: string) {
     weeks: { hit: weeks.filter((w: any) => w.achieved).length, total: weeks.length, saved: weeks.reduce((s: number, w: any) => s + (w.saved_inr || 0), 0) },
     summary: (report?.summary_json?.lines as string[] | undefined) ?? null,
     reviewed: !!report?.reviewed,
+    from: month,
+    to,
+    topExpenses,
+    accent: (pa?.accent as string) || 'teal',
+    autoSummary: [] as string[],
   };
+  out.autoSummary = ruleSummary(out);
+  return out;
 }
 
 export type ReportData = Awaited<ReturnType<typeof reportData>>;
 
 function ruleSummary(d: ReportData): string[] {
+  if (!d.totals.n) return [`No expenses were logged in ${d.label}${d.isCurrent ? ' yet' : ''}. Add a few and this report fills itself in.`];
   const top = d.categories[0];
   const change = d.prevTotals.total ? Math.round(((d.totals.total - d.prevTotals.total) / d.prevTotals.total) * 100) : null;
   return [
     `You spent ${inr(d.totals.total)} across ${d.totals.n} expenses in ${d.label}${change != null ? ` — ${change >= 0 ? 'up' : 'down'} ${Math.abs(change)}% on the month before` : ''}.`,
     top ? `${top.label} was your biggest category at ${inr(top.value)} (${Math.round((top.value / Math.max(1, d.totals.total)) * 100)}%).` : 'No category stood out.',
     `${inr(d.totals.unnecessary)} was tagged Unnecessary (Regret score ${d.totals.regret}/100); avoidable spend came to ${inr(d.totals.avoidable)}.`,
-    d.income > 0 ? `With ${inr(d.income)} coming in, you kept ${inr(d.savings)} (${d.savingsRate}% savings rate).` : 'Log your income to see your savings rate.',
-    `You hit your weekly savings target ${d.weeks.hit} of ${d.weeks.total} weeks, kept ${d.budgets.kept} of ${d.budgets.total} budgets and earned ${d.coinsEarned} coins${d.badges.length ? ` and ${d.badges.length} badge${d.badges.length > 1 ? 's' : ''}` : ''}.`,
+    d.income > 0
+      ? d.savings >= 0
+        ? `With ${inr(d.income)} coming in, you kept ${inr(d.savings)} (${d.savingsRate}% savings rate).`
+        : `You spent ${inr(-d.savings)} more than the ${inr(d.income)} of income you logged.`
+      : 'Log your income to see how much you kept.',
+    `You hit your weekly savings target ${d.weeks.hit} of ${d.weeks.total} weeks, kept ${d.budgets.kept} of ${d.budgets.total} budgets and earned ${Number(d.coinsEarned).toLocaleString('en-IN')} coins${d.badges.length ? ` and ${d.badges.length} badge${d.badges.length > 1 ? 's' : ''}` : ''}.`,
   ];
 }
 

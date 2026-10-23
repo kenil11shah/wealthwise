@@ -15,6 +15,7 @@ export default function ReportPage({ params }: { params: Promise<{ month: string
   const qc = useQueryClient();
   const { data: d, error } = useQuery<any>({ queryKey: ['report', month], queryFn: () => api(`/api/reports/${month}`) });
   const [busy, setBusy] = useState(false);
+  const [pdfBusy, setPdfBusy] = useState(false);
   if (error) return <p className="text-sm text-bad">{(error as Error).message}</p>;
   if (!d) return <Skeleton className="h-96" />;
   const change = d.prevTotals.total ? Math.round(((d.totals.total - d.prevTotals.total) / d.prevTotals.total) * 100) : null;
@@ -29,6 +30,20 @@ export default function ReportPage({ params }: { params: Promise<{ month: string
       toast.error(e.message);
     } finally {
       setBusy(false);
+    }
+  }
+  async function downloadPdf() {
+    setPdfBusy(true);
+    try {
+      const { downloadReportPdf } = await import('@/lib/pdf/report-pdf');
+      await downloadReportPdf(d);
+      toast.success('PDF saved to your downloads');
+    } catch (e) {
+      console.error(e);
+      // Fallback: let the server build it.
+      window.location.href = `/api/reports/${month}/pdf`;
+    } finally {
+      setPdfBusy(false);
     }
   }
   async function share() {
@@ -51,7 +66,7 @@ export default function ReportPage({ params }: { params: Promise<{ month: string
         action={
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" onClick={share}><Share2 className="h-4 w-4" /> Share</Button>
-            <a href={`/api/reports/${month}/pdf`} className="inline-flex h-10 items-center gap-2 rounded-xl bg-primary px-4 text-sm font-medium text-primary-fg hover:opacity-90"><Download className="h-4 w-4" /> Download PDF</a>
+            <Button onClick={downloadPdf} disabled={pdfBusy}><Download className="h-4 w-4" /> {pdfBusy ? 'Preparing…' : 'Download PDF'}</Button>
           </div>
         }
       />

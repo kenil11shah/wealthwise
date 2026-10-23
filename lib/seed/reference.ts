@@ -54,4 +54,7 @@ export async function seedReferenceData(q: Q) {
       [r.id, r.name, r.description, r.emoji, r.cost_coins, r.type, r.value, (r as any).available ?? true, r.sort],
     );
   }
+  // Colour themes are free for everyone now (Settings → Appearance), so they're no longer sold in the store.
+  await q(`update rewards set available=false where type='theme'`);
+  await q(`update profiles set accent='teal' where accent is null or accent not in ('teal','ocean','royal')`);
 }
