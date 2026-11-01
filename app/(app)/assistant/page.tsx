@@ -169,7 +169,7 @@ export default function AssistantPage() {
                   {m.chart && (
                     <div className="mt-3 rounded-xl bg-card p-2">
                       <p className="mb-1 px-1 text-xs font-medium text-muted">{m.chart.title}</p>
-                      {m.chart.type === 'pie' ? <Donut height={170} data={m.chart.data} /> : <Bars height={170} data={m.chart.data.map((d) => ({ ...d, label: d.label.length > 10 ? d.label.slice(0, 9) + '…' : d.label }))} money={!/%/.test(m.chart.title)} />}
+                      {m.chart.type === 'pie' ? <Donut height={170} data={m.chart.data} animate={false} /> : <Bars height={170} animate={false} data={m.chart.data.map((d) => ({ ...d, label: d.label.length > 10 ? d.label.slice(0, 9) + '…' : d.label }))} money={!/%/.test(m.chart.title)} />}
                     </div>
                   )}
                 </>

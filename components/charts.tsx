@@ -1,10 +1,21 @@
 'use client';
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis, ReferenceLine,
 } from 'recharts';
 import { inr, inrCompact } from '@/lib/format';
 import { cn } from './ui';
+
+/**
+ * Keeps the same array object while the chart's numbers are unchanged. Recharts restarts its animation when
+ * it receives a new array, and a parent that re-renders often (the chat while it streams, a slider) could
+ * otherwise loop: animation start → state update → re-render → new array → animation start…
+ */
+function useStable<T>(value: T): T {
+  const key = JSON.stringify(value);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  return useMemo(() => value, [key]);
+}
 
 const PALETTE = ['#0f766e', '#f97316', '#6366f1', '#db2777', '#ca8a04', '#0284c7', '#7c3aed', '#16a34a', '#dc2626', '#475569'];
 const axis = { fontSize: 11, fill: 'var(--muted)' };
@@ -25,13 +36,14 @@ function TT({ active, payload, label, money = true, labelFmt }: any) {
   );
 }
 
-export function Donut({ data, center, height = 220 }: { data: { label: string; value: number; colour?: string; emoji?: string }[]; center?: React.ReactNode; height?: number }) {
+export function Donut({ data: raw, center, height = 220, animate = true }: { data: { label: string; value: number; colour?: string; emoji?: string }[]; center?: React.ReactNode; height?: number; animate?: boolean }) {
+  const data = useStable(raw);
   const total = data.reduce((s, d) => s + d.value, 0);
   return (
     <div className="relative" style={{ height }} role="img" aria-label={`Breakdown: ${data.slice(0, 5).map((d) => `${d.label} ${inr(d.value)}`).join(', ')}`}>
       <ResponsiveContainer>
         <PieChart>
-          <Pie data={data} dataKey="value" nameKey="label" innerRadius="62%" outerRadius="92%" paddingAngle={1.5} stroke="none">
+          <Pie data={data} dataKey="value" nameKey="label" innerRadius="62%" outerRadius="92%" paddingAngle={1.5} stroke="none" isAnimationActive={animate}>
             {data.map((d, i) => (
               <Cell key={d.label} fill={d.colour || PALETTE[i % PALETTE.length]} />
             ))}
@@ -60,7 +72,8 @@ export function Legendish({ data, total }: { data: { label: string; value: numbe
   );
 }
 
-export function TrendChart({ data, height = 220 }: { data: { day: number; cumulative: number | null; prevCumulative: number | null }[]; height?: number }) {
+export function TrendChart({ data: raw, height = 220 }: { data: { day: number; cumulative: number | null; prevCumulative: number | null }[]; height?: number }) {
+  const data = useStable(raw);
   return (
     <div style={{ height }} role="img" aria-label="Cumulative spend this month versus last month">
       <ResponsiveContainer>
@@ -83,7 +96,8 @@ export function TrendChart({ data, height = 220 }: { data: { day: number; cumula
   );
 }
 
-export function StackedMonths({ data, height = 240 }: { data: any[]; height?: number }) {
+export function StackedMonths({ data: raw, height = 240 }: { data: any[]; height?: number }) {
+  const data = useStable(raw);
   return (
     <div style={{ height }} role="img" aria-label="Month over month spend split by necessity">
       <ResponsiveContainer>
@@ -102,7 +116,8 @@ export function StackedMonths({ data, height = 240 }: { data: any[]; height?: nu
   );
 }
 
-export function Bars({ data, height = 200, money = true, colour, horizontal, refLine }: { data: { label: string; value: number; colour?: string }[]; height?: number; money?: boolean; colour?: string; horizontal?: boolean; refLine?: number }) {
+export function Bars({ data: raw, height = 200, money = true, colour, horizontal, refLine, animate = true }: { data: { label: string; value: number; colour?: string }[]; height?: number; money?: boolean; colour?: string; horizontal?: boolean; refLine?: number; animate?: boolean }) {
+  const data = useStable(raw);
   if (horizontal) {
     return (
       <div style={{ height: Math.max(height, data.length * 34) }} role="img" aria-label={data.map((d) => `${d.label} ${money ? inr(d.value) : d.value}`).join(', ')}>
@@ -111,7 +126,7 @@ export function Bars({ data, height = 200, money = true, colour, horizontal, ref
             <XAxis type="number" hide />
             <YAxis type="category" dataKey="label" tick={axis} tickLine={false} axisLine={false} width={110} />
             <Tooltip content={<TT money={money} />} cursor={{ fill: 'var(--soft)' }} />
-            <Bar dataKey="value" name="Amount" radius={[0, 6, 6, 0]} barSize={18}>
+            <Bar dataKey="value" name="Amount" radius={[0, 6, 6, 0]} barSize={18} isAnimationActive={animate}>
               {data.map((d, i) => (
                 <Cell key={i} fill={d.colour || colour || 'var(--primary)'} />
               ))}
@@ -130,7 +145,7 @@ export function Bars({ data, height = 200, money = true, colour, horizontal, ref
           <YAxis tick={axis} tickLine={false} axisLine={false} tickFormatter={money ? inrCompact : undefined} width={money ? 52 : 32} />
           <Tooltip content={<TT money={money} />} cursor={{ fill: 'var(--soft)' }} />
           {refLine != null && <ReferenceLine y={refLine} stroke="var(--warn)" strokeDasharray="4 4" />}
-          <Bar dataKey="value" name={money ? 'Amount' : 'Value'} radius={[6, 6, 0, 0]} maxBarSize={44}>
+          <Bar dataKey="value" name={money ? 'Amount' : 'Value'} radius={[6, 6, 0, 0]} maxBarSize={44} isAnimationActive={animate}>
             {data.map((d, i) => (
               <Cell key={i} fill={d.colour || colour || 'var(--primary)'} />
             ))}
@@ -141,7 +156,8 @@ export function Bars({ data, height = 200, money = true, colour, horizontal, ref
   );
 }
 
-export function ScoreLine({ data, height = 200 }: { data: { label: string; score: number }[]; height?: number }) {
+export function ScoreLine({ data: raw, height = 200 }: { data: { label: string; score: number }[]; height?: number }) {
+  const data = useStable(raw);
   return (
     <div style={{ height }} role="img" aria-label="Weekly regret score">
       <ResponsiveContainer>
