@@ -1,12 +1,14 @@
 import { LegalPage, supportEmail } from '@/components/legal';
+import { databaseRegion } from '@/lib/db';
 
 export const metadata = { title: 'Privacy policy · Wealthwise' };
 export const dynamic = 'force-dynamic';
 
 export default function Privacy() {
   const email = supportEmail();
+  const place = databaseRegion().place;
   return (
-    <LegalPage title="Privacy policy" updated="20/10/2026">
+    <LegalPage title="Privacy policy" updated="01/11/2026">
       <p>Wealthwise helps you track and understand your own spending. This policy explains what we collect, why, and the choices you have, in line with India’s Digital Personal Data Protection Act, 2023 (DPDP Act).</p>
       <h2>What we collect</h2>
       <ul>
@@ -24,7 +26,7 @@ export default function Privacy() {
         <li>When AI features are switched on, the sentence you are logging — or anonymous totals with no names, emails or notes — may be sent to our AI provider (Anthropic, maker of Claude) to process that request. It is not used to identify you.</li>
       </ul>
       <h2>Where it is stored</h2>
-      <p>Your data is stored in a secured database (Supabase, hosted in Mumbai, India) and the app runs on Vercel. Access from the internet is blocked at the database level; only the Wealthwise server can read it, and it only ever reads the signed-in person’s own data. Connections are encrypted.</p>
+      <p>Your data is stored in a secured database (Supabase{place ? `, hosted in ${place}` : ''}) and the app runs on Vercel{place ? ' in the same region' : ''}. Access from the internet is blocked at the database level; only the Wealthwise server can read it, and it only ever reads the signed-in person’s own data. Connections are encrypted.</p>
       <h2>Your rights</h2>
       <ul>
         <li><b>See and take your data:</b> Settings → Export all expenses (CSV).</li>

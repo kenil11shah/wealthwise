@@ -41,6 +41,32 @@ export function databaseUrl(): string | null {
 
 export const isRemoteDb = () => !!databaseUrl();
 
+const REGION_NAMES: Record<string, string> = {
+  'ap-south-1': 'Mumbai, India',
+  'ap-northeast-2': 'Seoul, South Korea',
+  'ap-southeast-1': 'Singapore',
+  'ap-northeast-1': 'Tokyo, Japan',
+  'ap-southeast-2': 'Sydney, Australia',
+  'eu-central-1': 'Frankfurt, Germany',
+  'eu-west-1': 'Ireland',
+  'eu-west-2': 'London, UK',
+  'us-east-1': 'North Virginia, USA',
+  'us-east-2': 'Ohio, USA',
+  'us-west-1': 'North California, USA',
+  'ca-central-1': 'Canada',
+  'sa-east-1': 'São Paulo, Brazil',
+};
+
+/** Where the database lives, read from its address: a cloud region code and a place name (for the privacy page and /api/health). */
+export function databaseRegion(): { code: string | null; place: string | null } {
+  let host = '';
+  try {
+    host = new URL(databaseUrl() || '').hostname;
+  } catch {}
+  const code = host.match(/aws-\d+-([a-z]{2}-[a-z]+-\d)\.pooler\.supabase\.com/)?.[1] ?? null;
+  return { code, place: code ? REGION_NAMES[code] ?? code : null };
+}
+
 async function createPglite(): Promise<Driver> {
   if (process.env.VERCEL) {
     throw new Error('DATABASE_URL is not set. In Vercel open Settings → Environment Variables, add DATABASE_URL (your Supabase connection string), then redeploy.');

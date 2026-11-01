@@ -139,16 +139,16 @@ supabase/migrations/0001_init.sql   same schema for Supabase (regenerate with np
 tests/          Vitest unit tests        scripts/   setup, db reset, e2e
 ```
 
-## Deploy (Vercel + Supabase, Mumbai) — free
+## Deploy (Vercel + Supabase) — free
 
 The step-by-step, non-technical version is in the **Wealthwise Handbook**, section 10. In short:
 
-1. **Supabase** → New project, region *South Asia (Mumbai)*. Copy **Connect → Transaction pooler** URI and put your database password in it.
+1. **Supabase** → New project, region *South Asia (Mumbai)* (or any region — then set `regions` in `vercel.json` to the matching Vercel region, e.g. `bom1` for Mumbai, `icn1` for Seoul, so the app runs next to its database). Copy **Connect → Transaction pooler** URI and put your database password in it.
 2. Put this code in a **GitHub** repository (private is fine).
 3. **Vercel** → Add New → Project → import the repository. Before deploying, add environment variables:
    `DATABASE_URL` (required), `SUPPORT_EMAIL`, and optionally `GMAIL_USER` + `GMAIL_APP_PASSWORD`, `ANTHROPIC_API_KEY`.
 4. Deploy. The app creates its own tables, reference data and secrets on first visit (no SQL to run), the demo account on the
-   first "Try the demo", and `vercel.json` schedules the daily jobs (Mumbai region `bom1`).
+   first "Try the demo", and `vercel.json` sets the function region and schedules the daily jobs. `/api/health` shows both regions and the database round-trip time.
 
 What happens automatically on a hosted database: schema migrations (guarded by a Postgres advisory lock), session secret
 generated and stored in the database, demo account built on demand with a lease lock, daily jobs via Vercel Cron

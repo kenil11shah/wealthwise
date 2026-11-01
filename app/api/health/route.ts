@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { databaseUrl, q } from '@/lib/db';
+import { databaseRegion, databaseUrl, q } from '@/lib/db';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,7 +23,7 @@ export async function GET() {
         return '';
       }
     })();
-    const dbRegion = host.match(/aws-\d+-([a-z]{2}-[a-z]+-\d)\.pooler\.supabase\.com/)?.[1] ?? (host.endsWith('supabase.co') ? 'supabase (direct)' : host ? 'other' : 'embedded');
+    const dbRegion = databaseRegion().code ?? (host.endsWith('supabase.co') ? 'supabase (direct)' : host ? 'other' : 'embedded');
     return NextResponse.json(
       { ok: true, appRegion: process.env.VERCEL_REGION ?? 'local', dbRegion, dbRoundTripMs: t, totalMs: Date.now() - started },
       { headers: { 'Cache-Control': 'no-store' } },
