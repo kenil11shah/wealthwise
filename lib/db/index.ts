@@ -95,20 +95,23 @@ function driver(): Promise<Driver> {
   return g.__ww_db;
 }
 
-async function metaValue(d: Driver, key: string): Promise<string | null> {
-  const [{ exists }] = await d.q<{ exists: boolean }>(`select to_regclass('public.schema_meta') is not null as exists`);
-  if (!exists) return null;
-  const r = await d.q<{ value: string }>(`select value from schema_meta where key=$1`, [key]);
-  return r[0]?.value ?? null;
+/** schema_meta values in one round trip (an empty object when the table doesn't exist yet). */
+async function metaValues(d: Driver): Promise<Record<string, string>> {
+  try {
+    const rows = await d.q<{ key: string; value: string }>(`select key, value from schema_meta where key in ('version','ref_version')`);
+    return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  } catch {
+    return {};
+  }
 }
 
 async function ensureReady(): Promise<void> {
   if (!g.__ww_ready) {
     g.__ww_ready = (async () => {
       const d = await driver();
-      // Fast path (every cold start in production): one query when nothing needs doing.
-      const version = Number((await metaValue(d, 'version')) ?? 0);
-      if (version < SCHEMA_VERSION) {
+      // Fast path (every cold start in production): a single query when nothing needs doing.
+      let meta = await metaValues(d);
+      if (Number(meta.version ?? 0) < SCHEMA_VERSION) {
         // Only one server instance migrates at a time (transaction-scoped advisory lock).
         await d.tx(async (t) => {
           await t(`select pg_advisory_xact_lock(727274)`);
@@ -118,9 +121,10 @@ async function ensureReady(): Promise<void> {
           for (const s of splitStatements(SCHEMA_SQL)) await t(s);
           await t(`insert into schema_meta(key,value) values('version',$1) on conflict(key) do update set value=excluded.value`, [String(SCHEMA_VERSION)]);
         });
+        meta = await metaValues(d);
       }
       await boot.run(true, async () => {
-        if (Number((await metaValue(d, 'ref_version')) ?? 0) < REFERENCE_VERSION) {
+        if (Number(meta.ref_version ?? 0) < REFERENCE_VERSION) {
           const { seedReferenceData } = await import('../seed/reference');
           await seedReferenceData(d.q);
           await d.q(`insert into schema_meta(key,value) values('ref_version',$1) on conflict(key) do update set value=excluded.value`, [String(REFERENCE_VERSION)]);
