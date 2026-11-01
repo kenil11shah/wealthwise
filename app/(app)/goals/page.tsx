@@ -6,6 +6,7 @@ import { Check, Clock, Pencil, Plus, ShoppingBasket, Sparkles, Trash2, X } from 
 import { api } from '@/lib/client/api';
 import { inr } from '@/lib/format';
 import { fmtDate, fmtMonth, upcomingFestivalsClient } from './util';
+import { ordinal } from '@/lib/dates';
 import { Button, Card, CardTitle, Chip, cn, Empty, Input, Label, PageHeader, Progress, Select, Sheet, Skeleton } from '@/components/ui';
 import { useAddExpense } from '@/components/add-expense';
 
@@ -225,7 +226,7 @@ function Budgets() {
                 <Progress className="mt-2" value={b.pct} tone={tone} />
                 <p className="mt-1 text-xs" style={{ color: b.state === 'ok' ? 'var(--muted)' : tone }}>
                   {b.state === 'over' ? `Over by ${inr(-b.remaining)}` : `${inr(b.remaining)} left · ${Math.round(b.pct)}% used`}
-                  {b.projection && b.projection.over > 0 && !b.projection.alreadyOver && b.projection.crossDate && ` · on pace to cross on the ${Number(b.projection.crossDate.slice(8))}th`}
+                  {b.projection && b.projection.over > 0 && !b.projection.alreadyOver && b.projection.crossDate && ` · on pace to cross on the ${ordinal(Number(b.projection.crossDate.slice(8)))}`}
                 </p>
               </button>
             );

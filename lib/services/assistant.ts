@@ -733,12 +733,15 @@ async function ruleChatInner(userId: string, raw: string): Promise<Answer> {
   // ---- food delivery
   if (/(delivery|swiggy|zomato|ordered in|order food)/.test(t)) {
     const period = P('this_week');
-    const r = await tools.get_spend(userId, { period, search: 'food_delivery' });
-    if (!r.count) return { intent: 'delivery', chart: null, text: L(`No food-delivery orders ${when(r.period)}. 👏`, `${cap1(r.period)} koi food delivery nahi! 👏`) };
+    // A named app ("Swiggy") means just that app; otherwise all delivery apps together.
+    const brand = ['swiggy', 'zomato'].find((x) => t.includes(x));
+    const what = brand ? cap1(brand) : 'food delivery';
+    const r = await tools.get_spend(userId, { period, search: brand ?? 'food_delivery' });
+    if (!r.count) return { intent: 'delivery', chart: null, text: L(`No ${what} orders ${when(r.period)}. 👏`, `${cap1(r.period)} koi ${what} order nahi! 👏`) };
     return {
       intent: 'delivery',
       chart: null,
-      text: L(`${cap1(when(r.period))} you spent ${b(inr(r.total_inr))} on food delivery across ${b(r.count)} order${r.count === 1 ? '' : 's'} (about ${b(inr(Math.round(r.total_inr / r.count)))} each).`, `${cap1(r.period)} food delivery par ${b(inr(r.total_inr))} — ${b(r.count)} orders.`) + (r.count >= 3 && /week/.test(r.period) ? L(' The “No Swiggy Week” challenge in Rewards could help.', ' Rewards mein “No Swiggy Week” challenge try karo!') : ''),
+      text: L(`${cap1(when(r.period))} you spent ${b(inr(r.total_inr))} on ${what} across ${b(r.count)} order${r.count === 1 ? '' : 's'} (about ${b(inr(Math.round(r.total_inr / r.count)))} each).`, `${cap1(r.period)} ${what} par ${b(inr(r.total_inr))} — ${b(r.count)} orders.`) + (r.count >= 3 && /week/.test(r.period) ? L(' The “No Swiggy Week” challenge in Rewards could help.', ' Rewards mein “No Swiggy Week” challenge try karo!') : ''),
     };
   }
 

@@ -74,11 +74,11 @@ export default function ReportPage({ params }: { params: Promise<{ month: string
         <Card><Stat label="Spent" value={inr(d.totals.total)} sub={change != null ? `${change >= 0 ? '+' : ''}${change}% vs previous month` : `${d.totals.n} expenses`} /></Card>
         <Card><Stat label="Income" value={inr(d.income)} sub={d.savingsRate != null ? `Kept ${inr(d.savings)} · ${d.savingsRate}%` : '—'} tone="var(--good)" /></Card>
         <Card><Stat label="Avoidable" value={inr(d.totals.avoidable)} sub={`Regret score ${d.totals.regret}/100`} tone="var(--warn)" /></Card>
-        <Card><Stat label="Coins earned" value={`🪙 ${d.coinsEarned}`} sub={`${d.weeks.hit}/${d.weeks.total} weekly targets · ${d.budgets.kept}/${d.budgets.total} budgets`} /></Card>
+        <Card><Stat label="Coins earned" value={`🪙 ${Number(d.coinsEarned).toLocaleString("en-IN")}`} sub={`${d.weeks.hit}/${d.weeks.total} weekly targets · ${d.budgets.kept}/${d.budgets.total} budgets`} /></Card>
       </div>
 
       <Card className="bg-gradient-to-br from-primary-soft to-card">
-        <CardTitle action={<Button size="sm" variant={d.summary ? 'ghost' : 'primary'} loading={busy} onClick={generate}><Sparkles className="h-4 w-4" />{d.summary ? 'Refresh' : `Generate summary${!d.isCurrent && !d.reviewed ? ' · +30 🪙' : ''}`}</Button>}>AI summary</CardTitle>
+        <CardTitle action={<Button size="sm" variant={d.summary ? 'ghost' : 'primary'} loading={busy} onClick={generate}><Sparkles className="h-4 w-4" />{d.summary ? 'Refresh' : `Generate summary${!d.isCurrent && !d.reviewed ? ' · +30 🪙' : ''}`}</Button>}>Summary</CardTitle>
         {d.summary ? <ul className="space-y-1.5 text-sm">{d.summary.map((l: string, i: number) => <li key={i} className="flex gap-2"><span className="text-primary">•</span><Rich text={l} /></li>)}</ul> : <p className="text-sm text-muted">Get a 5-line plain-language summary of this month{!d.isCurrent ? ' — and +30 coins for reviewing it' : ''}.</p>}
       </Card>
 

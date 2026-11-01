@@ -5,10 +5,10 @@ import { toast } from 'sonner';
 import { AlertTriangle, ArrowRight, CalendarHeart, ChevronRight, Clock, Moon, Sparkles, TrendingUp, Zap } from 'lucide-react';
 import { api } from '@/lib/client/api';
 import { inr, inrCompact } from '@/lib/format';
-import { Button, Card, CardTitle, Progress, Rich, Ring, Skeleton, Empty } from '@/components/ui';
+import { Button, Card, CardTitle, cn, Progress, Rich, Ring, Skeleton, Empty } from '@/components/ui';
 import { ExpenseRow } from '@/components/expense-row';
 import { useAddExpense, celebrate } from '@/components/add-expense';
-import { fmtDate } from '@/lib/dates';
+import { fmtDate, ordinal } from '@/lib/dates';
 
 export default function HomePage() {
   const { data: d, isLoading } = useQuery<any>({ queryKey: ['dashboard'], queryFn: () => api('/api/dashboard') });
@@ -89,7 +89,7 @@ export default function HomePage() {
             {wn.alreadyOver ? (
               <>{wn.emoji} <b>{wn.category}</b> is over budget: {inr(wn.spent)} of {inr(wn.limit)}.</>
             ) : (
-              <>At this pace you’ll exceed your <b>{wn.category}</b> budget by <b>{inr(wn.over)}</b>{wn.crossDate ? <> around the <b>{Number(wn.crossDate.slice(8))}th</b></> : ''}.</>
+              <>At this pace you’ll exceed your <b>{wn.category}</b> budget by <b>{inr(wn.over)}</b>{wn.crossDate ? <> around the <b>{ordinal(Number(wn.crossDate.slice(8)))}</b></> : ''}.</>
             )}
           </span>
           <ChevronRight className="ml-auto h-4 w-4 shrink-0 text-muted" />
@@ -110,7 +110,7 @@ export default function HomePage() {
             <div className="space-y-2.5 text-sm">
               <div><p className="text-xs text-muted">Total spent</p><p className="num font-semibold">{inr(m.spent)}</p>{m.fixedSpent > 0 && <p className="text-[11px] text-muted">incl. {inr(m.fixedSpent)} recurring</p>}</div>
               <div><p className="text-xs text-muted">Likely month-end</p><p className="num font-semibold">{inr(m.projected)}</p></div>
-              <div><p className="text-xs text-muted">Unnecessary</p><p className="num font-semibold text-bad">{inr(m.unnecessary)}</p></div>
+              <div><p className="text-xs text-muted">Unnecessary</p><p className={cn('num font-semibold', m.unnecessary > 0 ? 'text-bad' : 'text-good')}>{inr(m.unnecessary)}</p></div>
             </div>
           </div>
           {!m.budget && <Link href="/goals" className="mt-3 block text-xs font-medium text-primary">Set budgets to track this ring →</Link>}

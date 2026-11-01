@@ -67,6 +67,7 @@ await page.keyboard.press('Escape');
 
 // transactions
 await page.goto(BASE + '/transactions');
+await page.getByRole('button', { name: 'Last 30 days' }).click(); // "kal" can fall in last month
 await page.waitForSelector('text=Chai samosa');
 await shot('07-transactions');
 log('transactions shows parsed expense');

@@ -126,7 +126,7 @@ export function Bars({ data, height = 200, money = true, colour, horizontal, ref
       <ResponsiveContainer>
         <BarChart data={data} margin={{ left: 0, right: 8, top: 8, bottom: 0 }}>
           <CartesianGrid vertical={false} stroke="var(--border)" />
-          <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} interval={0} />
+          <XAxis dataKey="label" tick={axis} tickLine={false} axisLine={false} interval={data.length > 7 ? 'preserveStartEnd' : 0} minTickGap={6} />
           <YAxis tick={axis} tickLine={false} axisLine={false} tickFormatter={money ? inrCompact : undefined} width={money ? 52 : 32} />
           <Tooltip content={<TT money={money} />} cursor={{ fill: 'var(--soft)' }} />
           {refLine != null && <ReferenceLine y={refLine} stroke="var(--warn)" strokeDasharray="4 4" />}

@@ -393,7 +393,11 @@ export async function seedDemo() {
   const spent = (n: string) => mtd.find((x) => x.name === n)?.s ?? 0;
   const frac = dayOfMonth(today) / daysInMonth(today);
   const round100 = (n: number) => Math.max(500, Math.round(n / 100) * 100);
-  const curBudgets: [string, number][] = [
+  // Early in a month there is too little spending to tune against, so the demo keeps last month's sensible limits.
+  const earlyMonth = dayOfMonth(today) < 10;
+  const curBudgets: [string, number][] = earlyMonth
+    ? pastBudgets.map(([c, l]) => [c, c === 'Food & Dining' ? 7000 : c === 'Personal Care' ? 1800 : l] as [string, number])
+    : [
     ['Food & Dining', round100(spent('Food & Dining') / 0.84)],
     ['Shopping', round100(Math.max(spent('Shopping'), 2000) / 1.06)],
     ['Groceries', round100(Math.max(5500, (spent('Groceries') / Math.max(frac, 0.2)) * 1.1))],
@@ -402,7 +406,7 @@ export async function seedDemo() {
     ['Personal Care', 1800],
     ['Bills & Utilities', round100(Math.max(2800, spent('Bills & Utilities') * 1.3))],
   ];
-  if (spent('Shopping') < 1500) {
+  if (!earlyMonth && spent('Shopping') < 1500) {
     await q(
       `insert into expenses(user_id,spent_on,name,amount_inr,category_id,necessity,payment_mode,entry_method,mood,created_at) values($1,$2,'Myntra festive kurta',2190,$3,'unnecessary','credit_card','form','bored',$4)`,
       [uid, addDays(today, -5), C('Shopping'), `${addDays(today, -5)}T22:40:00+05:30`],

@@ -3,7 +3,7 @@
 //  2. lazily, per user, whenever that user opens the app — so everything works locally with no scheduler.
 // Every job is idempotent (job_runs table / closed flags / notification dedupe keys).
 import { q } from '../db';
-import { addDays, addMonths, fmtMonth, monthEnd, monthStart, timeIST, todayIST, weekStart } from '../dates';
+import { addDays, addMonths, fmtMonth, monthEnd, monthStart, ordinal, timeIST, todayIST, weekStart } from '../dates';
 import { COINS } from '../finance/coins';
 import { inr } from '../format';
 import { award, evaluateChallenges, getStreak, grantBadge } from './gamification';
@@ -121,7 +121,7 @@ export async function jobNotifications(userId: string, today = todayIST()) {
         await notify(userId, {
           kind: 'overspend',
           title: `⚠️ ${w.emoji} ${w.category}: on pace to overspend`,
-          body: `At this pace you'll exceed your ${w.category} budget by ${inr(w.over)} around the ${Number(w.crossDate.slice(8, 10))}th.`,
+          body: `At this pace you'll exceed your ${w.category} budget by ${inr(w.over)} around the ${ordinal(Number(w.crossDate.slice(8, 10)))}.`,
           link: '/goals',
           dedupe: `overspend-${w.category_id}-${monthStart(today)}`,
         });

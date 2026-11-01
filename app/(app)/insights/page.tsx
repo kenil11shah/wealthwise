@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, ChevronLeft, ChevronRight, Lock, Target, TrendingUp } from 'lucide-react';
 import { api } from '@/lib/client/api';
 import { inr, MOODS, NECESSITY_COLOURS, NECESSITY_LABELS, PAYMENT_LABELS } from '@/lib/format';
-import { addMonths, fmtDate, fmtMonth, monthStart } from '@/lib/dates';
+import { addMonths, fmtDate, fmtMonth, monthStart, ordinal } from '@/lib/dates';
 import { Bars, Donut, Heatmap, Legendish, ScoreLine, StackedMonths, TrendChart } from '@/components/charts';
 import { Card, CardTitle, Chip, cn, Empty, PageHeader, Pill, Progress, Segmented, Skeleton, Stat } from '@/components/ui';
 import { ExpenseRow } from '@/components/expense-row';
@@ -64,7 +64,7 @@ function Overview() {
             <Card><Stat label="Spent" value={inr(d.totals.total)} sub={`${d.totals.n} expenses`} /></Card>
             <Card><Stat label="Income" value={inr(d.income)} sub={d.income ? `Kept ${inr(d.income - d.totals.total)}` : 'Log income to see savings'} tone="var(--good)" /></Card>
             <Card><Stat label="Avoidable" value={inr(d.totals.avoidable)} sub="Unnecessary + cut % of Neutral" tone="var(--warn)" /></Card>
-            <Card><Stat label="Regret score" value={`${d.totals.regret}/100`} sub="Share tagged Unnecessary" tone="var(--bad)" /></Card>
+            <Card><Stat label="Regret score" value={`${d.totals.regret}/100`} sub="Share tagged Unnecessary" tone={regretTone(d.totals.regret)} /></Card>
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
@@ -242,7 +242,7 @@ function Prediction() {
               <li key={w.category} className="flex items-start gap-2 rounded-xl bg-warn/10 p-3 text-sm">
                 <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warn" />
                 {w.alreadyOver ? <span>{w.emoji} <b>{w.category}</b> has crossed its {inr(w.limit)} budget ({inr(w.spent)} spent).</span>
-                  : <span>At this pace you’ll exceed your <b>{w.category}</b> budget by <b>{inr(w.over)}</b>{w.crossDate ? <> on the <b>{Number(w.crossDate.slice(8))}th</b></> : ''} (projected {inr(w.projected)} vs {inr(w.limit)}).</span>}
+                  : <span>At this pace you’ll exceed your <b>{w.category}</b> budget by <b>{inr(w.over)}</b>{w.crossDate ? <> on the <b>{ordinal(Number(w.crossDate.slice(8)))}</b></> : ''} (projected {inr(w.projected)} vs {inr(w.limit)}).</span>}
               </li>
             ))}
           </ul>
@@ -295,8 +295,8 @@ function HeatmapTab() {
   const weekdayAvg = avg(vals.filter((d: any) => !d.weekend).map((d: any) => d.value));
   const top = [...data.days].sort((a: any, b: any) => b.value - a.value).slice(0, 3);
   return (
-    <div className="grid gap-4 lg:grid-cols-3">
-      <Card className="lg:col-span-2">
+    <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-3">
+      <Card className="min-w-0 lg:col-span-2">
         <CardTitle>Daily spend · last 5 months</CardTitle>
         <Heatmap days={data.days} onPick={setDay} />
         {day && (

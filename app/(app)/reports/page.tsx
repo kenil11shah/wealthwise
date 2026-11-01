@@ -9,7 +9,7 @@ export default function ReportsPage() {
   const { data } = useQuery<any[]>({ queryKey: ['reports'], queryFn: () => api('/api/reports') });
   return (
     <div>
-      <PageHeader title="Monthly reports" subtitle="Spend, savings, goals, achievements and an AI summary — download as PDF" />
+      <PageHeader title="Monthly reports" subtitle="Spend, savings, goals, achievements and a 5-line summary — download as PDF" />
       {!data ? <Skeleton className="h-60" /> : data.length === 0 ? <Empty icon="📄" title="No reports yet">Your first report appears after you log some expenses.</Empty> : (
         <Card className="divide-y divide-border p-0">
           {data.map((m, i) => (

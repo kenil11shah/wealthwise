@@ -131,8 +131,12 @@ async function explain(userId: string, f: ForecastResult): Promise<string> {
 
 /** "At this pace you'll exceed your Food budget by ₹1,200 on the 24th" */
 export async function overspendWarnings(userId: string) {
-  const b = await budgetOverview(userId);
-  return b.items
+  return warningsFrom((await budgetOverview(userId)).items);
+}
+
+/** Budgets projected to go over this month (from budgetOverview items). */
+export function warningsFrom(items: any[]) {
+  return items
     .filter((i: any) => i.projection && (i.projection.alreadyOver || i.projection.over > 0))
     .map((i: any) => ({
       category: i.category,

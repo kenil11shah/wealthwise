@@ -69,7 +69,7 @@ async function createPostgres(url: string): Promise<Driver> {
   const local = /@(localhost|127\.0\.0\.1)[:/]/.test(url);
   const sql = postgres(url, {
     prepare: false, // works with Supabase's transaction pooler (port 6543)
-    max: Number(process.env.DB_POOL_MAX || 3),
+    max: Number(process.env.DB_POOL_MAX || 5),
     idle_timeout: 20,
     connect_timeout: 15,
     ssl: local ? false : 'require',

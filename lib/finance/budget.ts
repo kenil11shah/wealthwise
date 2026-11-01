@@ -22,7 +22,8 @@ export function projectOverspend(input: {
   const day = dayOfMonth(input.today);
   const dim = daysInMonth(input.today);
   const mtdPace = input.spent / day;
-  const recentPace = input.last7Spend != null ? input.last7Spend / Math.min(7, day) : mtdPace;
+  // last7Spend always covers 7 calendar days (it can reach back into last month), so it is divided by 7.
+  const recentPace = input.last7Spend != null ? input.last7Spend / 7 : mtdPace;
   const pace = 0.5 * mtdPace + 0.5 * recentPace;
   const remainingDays = dim - day;
   const projected = Math.round(input.spent + pace * remainingDays);
