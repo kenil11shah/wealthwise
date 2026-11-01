@@ -3,7 +3,7 @@
 import { q } from '../db';
 import { HttpError, rateLimit } from '../auth';
 import { claude, hasClaude, SMART_MODEL, useAiBudget } from '../ai/claude';
-import { addMonths, fmtMonth, monthStart, todayIST, addDays, dayOfMonth, weekStart } from '../dates';
+import { addMonths, fmtMonth, monthStart, todayIST, addDays, dayOfMonth, weekStart, ordinal } from '../dates';
 import { candidateKeywords, detectPeriod, onWhat, when } from '../ai/question';
 import { inr, NECESSITY_LABELS, PAYMENT_LABELS } from '../format';
 import { findAmounts } from '../ai/hinglish';
@@ -595,10 +595,28 @@ async function ruleChatInner(userId: string, raw: string): Promise<Answer> {
         ),
       };
     }
-    const sorted = [...r.items].sort((a: any, z: any) => z.pct_used - a.pct_used);
+    // Rank by whichever is higher: what's used already, or where the current pace ends the month.
+    const risk = (i: any) => Math.max(i.pct_used, i.projected_month_end_inr && i.limit_inr ? (i.projected_month_end_inr / i.limit_inr) * 100 : 0);
+    const sorted = [...r.items].sort((a: any, z: any) => risk(z) - risk(a));
     const over = sorted.filter((i: any) => i.pct_used >= 100);
     const under = sorted.filter((i: any) => i.pct_used < 100);
     const top = under[0];
+    if (top && !over.length && top.pct_used < 50) {
+      const onPace = top.projected_month_end_inr && top.projected_month_end_inr > top.limit_inr;
+      const used = r.items.reduce((s2: number, i: any) => s2 + i.spent_inr, 0);
+      const limit = r.items.reduce((s2: number, i: any) => s2 + i.limit_inr, 0);
+      return {
+        intent: 'budget',
+        chart: chartFrom('get_budget_status', { items: sorted }),
+        text: L(
+          `You’ve used ${b(inr(used))} of your ${b(inr(limit))} in budgets for ${r.month} so far, so none is close yet. ` +
+            (onPace
+              ? `The one to watch is ${b(top.category)}: at your recent pace it would reach about ${b(inr(top.projected_month_end_inr))} against its ${b(inr(top.limit_inr))} limit${top.on_pace_to_cross_on ? `, crossing around the ${b(ordinal(Number(top.on_pace_to_cross_on.slice(8, 10))))}` : ''}.`
+              : `At your recent pace every budget stays under its limit.`),
+          `${r.month} ke budgets mein se abhi ${b(inr(used))} / ${b(inr(limit))} use hua hai.` + (onPace ? ` ${b(top.category)} par nazar rakho — isi speed se ${b(inr(top.projected_month_end_inr))} tak jayega (limit ${b(inr(top.limit_inr))}).` : ''),
+        ),
+      };
+    }
     let text = '';
     if (over.length) text += L(`Already over: ${over.map((i: any) => `${b(i.category)} (${inr(i.spent_inr)} of ${inr(i.limit_inr)})`).join(', ')}. `, `Pehle se cross: ${over.map((i: any) => b(i.category)).join(', ')}. `);
     if (top) text += L(`Closest to crossing: ${b(top.category)} — ${b(inr(top.spent_inr))} of ${b(inr(top.limit_inr))} used (${b(top.pct_used + '%')}), ${b(inr(top.remaining_inr))} left.`, `Sabse kareeb: ${b(top.category)} — ${b(inr(top.limit_inr))} mein se ${b(inr(top.spent_inr))} (${b(top.pct_used + '%')}).`) + (top.on_pace_to_cross_on ? L(` At this pace it crosses around ${b(ddmm(top.on_pace_to_cross_on))}.`, ` Isi speed se ${b(ddmm(top.on_pace_to_cross_on))} ko cross hoga.`) : '');
