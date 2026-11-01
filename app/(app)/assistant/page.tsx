@@ -57,7 +57,9 @@ export default function AssistantPage() {
       );
     }
   }, [history]);
-  useEffect(() => endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), [msgs]);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [msgs]);
 
   async function ask(text: string) {
     const q = text.trim();
